@@ -312,7 +312,7 @@ def test_loop_note_lands_in_time_order():
     turns = [SpeakerTurn(0.0, 60.0, "SPEAKER_00"),
              SpeakerTurn(60.0, 200.0, "SPEAKER_01")]
     writer = _FakeWriter()
-    lines, loop_times = _remerge_wordlevel(
+    lines, loop_times, _lost = _remerge_wordlevel(
         refined, turns, Config(), writer, detector_cls=LoopDetector)
 
     assert loop_times, "loop tak terdeteksi — fixture tes salah, bukan kodenya"
@@ -332,6 +332,93 @@ def test_loop_note_at_tail_still_written():
     chrono.note(120.0, "[00:02:00] === PERINGATAN ===")
     chrono.flush()
     assert [k for k, _ in writer.out] == ["line", "note"]
+
+
+def test_chrono_writer_orders_notes_that_arrive_late():
+    """Penanda lubang-tanpa-teks dihitung untuk seluruh file sekaligus, jadi bisa
+    masuk SEBELUM penanda loop yang waktunya lebih awal. Urutan .txt tetap waktu."""
+    from polyscribe.merge import MergedLine
+    from polyscribe.pipeline import _ChronoWriter
+
+    writer = _FakeWriter()
+    chrono = _ChronoWriter(writer)
+    chrono.note(120.0, "[00:02:00] === LUBANG ===")
+    chrono.note(10.0, "[00:00:10] === LOOP ===")
+    for start in (0.0, 50.0, 200.0):
+        chrono.line(MergedLine(start, start + 5, "SPEAKER_00", "halo"))
+    chrono.flush()
+    assert _times_in_order(writer.out) == [0, 10, 50, 120, 200]
+
+
+def test_find_text_gaps_reports_holes_and_file_edges():
+    from polyscribe.loopguard import find_text_gaps
+    segs = [_mkseg(70.0, "halo semua"), _mkseg(100.0, "apa kabar"),
+            _mkseg(300.0, "sampai jumpa")]
+    gaps = find_text_gaps(segs, duration=500.0, min_gap_s=60.0)
+    # 0 -> 70 (awal file), 101.9 -> 300 (tengah), 301.9 -> 500 (ekor). 71.9 -> 100
+    # terlalu pendek untuk dilaporkan.
+    assert [(round(a, 1), round(b, 1)) for a, b in gaps] == [
+        (0.0, 70.0), (101.9, 300.0), (301.9, 500.0)]
+
+
+def _write_wav(path, seconds, loud):
+    """WAV 16k mono: derau -20 dBFS (bersuara) atau hening total."""
+    import numpy as np
+    import soundfile as sf
+    n = int(seconds * 16000)
+    if loud:
+        x = np.random.default_rng(0).normal(0, 0.1, n).astype("float32")
+    else:
+        x = np.zeros(n, dtype="float32")
+    sf.write(path, x, 16000, subtype="PCM_16")
+
+
+def _thank_you_bug_segments():
+    """Bentuk persis bug 2026-11-12 (dikecilkan): ucapan normal, lalu faster-whisper
+    macet memberi SATU "Thank you." per jendela, lalu ucapan normal kembali."""
+    segs = [_mkseg(0.0, "okay so let me share my screen with everyone")]
+    segs += [_mkseg(30.0 + 15 * i, "Thank you.") for i in range(7)]
+    segs += [_mkseg(200.0, "actually it is quite an interesting process")]
+    return segs
+
+
+def _remerge_thank_you_bug(loud):
+    import tempfile
+    from polyscribe.config import Config
+    from polyscribe.diarization.base import SpeakerTurn
+    from polyscribe.pipeline import _remerge_wordlevel
+
+    with tempfile.TemporaryDirectory() as tmp:
+        wav = os.path.join(tmp, "a.wav")
+        _write_wav(wav, 220.0, loud=loud)
+        writer = _FakeWriter()
+        _lines, loop_times, lost = _remerge_wordlevel(
+            _thank_you_bug_segments(), [SpeakerTurn(0.0, 220.0, "SPEAKER_00")],
+            Config(), writer, detector_cls=LoopDetector, wav_path=wav)
+    notes = [p for k, p in writer.out if k == "note"]
+    return writer, loop_times, lost, notes
+
+
+def test_remerge_flags_loud_hole_left_by_trimmed_loop():
+    """Loop dipangkas -> tersisa lubang ~170 dtk yang audionya bersuara. Dulu hanya
+    ada penanda loop di titik mulainya; sekarang lubangnya WAJIB disebut berikut
+    durasinya, pada urutan waktu yang benar."""
+    writer, loop_times, lost, notes = _remerge_thank_you_bug(loud=True)
+    assert loop_times, "fixture salah: loop 'Thank you.' tak terpangkas"
+    assert len(lost) == 1, f"harus tepat satu lubang, dapat {lost}"
+    start, end = lost[0]
+    assert 30.0 < start < 32.0 and end == 200.0, lost
+    assert any("TANPA TEKS" in n and "2 mnt 48 dtk" in n for n in notes), notes
+    times = _times_in_order(writer.out)
+    assert times == sorted(times), f"timestamp mundur di .txt: {times}"
+
+
+def test_remerge_ignores_silent_hole():
+    """Lubang yang audionya memang hening (jeda, mik dibisukan) BUKAN ucapan hilang
+    — tak boleh ada peringatan palsu."""
+    _writer, _loop_times, lost, notes = _remerge_thank_you_bug(loud=False)
+    assert lost == [], lost
+    assert not any("TANPA TEKS" in n for n in notes), notes
 
 
 if __name__ == "__main__":

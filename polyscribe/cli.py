@@ -16,6 +16,7 @@ import time
 from .config import Config
 from .diarization import pyannote_availability
 from .hardware import detect, describe
+from .formatting import format_span, format_timestamp
 from .pipeline import transcribe_file
 from .progress import ProgressEvent, ProgressSink
 
@@ -224,6 +225,12 @@ def main(argv=None) -> int:
         print("\n*** PERINGATAN: kemungkinan loop/halusinasi ASR terdeteksi ***")
         print(f"    Titik: {stamps}. Periksa bagian bertanda '=== PERINGATAN'")
         print("    di dalam .txt — teks di sekitar situ mungkin rusak/berulang.")
+    if result.lost_spans:
+        print("\n*** PERINGATAN: bentang BERSUARA tanpa teks (ucapan mungkin hilang) ***")
+        for start, end in result.lost_spans:
+            print(f"    {format_timestamp(start)} – {format_timestamp(end)}"
+                  f"  ({format_span(end - start)})")
+        print("    Dengarkan bagian itu; bila berisi ucapan, transkripsi ulang potongannya.")
     return 0
 
 

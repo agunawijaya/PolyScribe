@@ -7,6 +7,7 @@ langsung digabung & DITULIS INKREMENTAL ke .txt. Kalau run panjang terputus
 karena baru ditulis di akhir.
 """
 
+import bisect
 import os
 import tempfile
 import time
@@ -19,9 +20,10 @@ from .diarization import select_diarizer, load_diarizer_with_fallback
 from .diarization.cleanup import cleanup_turns
 from .hardware import detect
 from .merge import StreamingMerger, relabel_turns_contiguous, MergedLine
-from .formatting import IncrementalTxtWriter, output_path_for, format_timestamp
+from .formatting import (IncrementalTxtWriter, output_path_for, format_span,
+                         format_timestamp)
 from .loopguard import (LoopDetector, collapse_repeats, collapse_stream_repeats,
-                        collapse_token_repeats)
+                        collapse_token_repeats, find_text_gaps)
 from .progress import ProgressEvent, ProgressSink
 
 
@@ -30,6 +32,33 @@ from .progress import ProgressEvent, ProgressSink
 _LOOP_NOTE = ("=== PERINGATAN: kemungkinan loop/halusinasi ASR terdeteksi — "
               "pengulangan otomatis DIPANGKAS (disisakan satu instans). "
               "Periksa bagian ini. ===")
+
+# Bentang tanpa teks yang dianggap mencurigakan (bug 2026-11-12): minimal 60 dtk
+# DAN separuh lebih frame-nya bersuara. Rapat normal tak punya jeda bicara selama
+# itu; jeda sungguhan (istirahat, mik dibisukan) gugur di syarat kedua.
+_LOST_SPAN_MIN_S = 60.0
+_LOST_SPAN_MIN_ACTIVE = 0.5
+
+
+def _lost_span_note(start: float, end: float) -> str:
+    return (f"[{format_timestamp(start)}] === PERINGATAN: {format_span(end - start)} "
+            f"TANPA TEKS ({format_timestamp(start)}–{format_timestamp(end)}) padahal "
+            "audionya bersuara — kemungkinan ada ucapan yang HILANG dari transkrip. "
+            "Dengarkan / transkripsi ulang bagian ini. ===")
+
+
+def _find_lost_spans(segments, wav_path, duration):
+    """Lubang tanpa teks >= 60 dtk yang audionya TIDAK hening -> [(mulai, akhir)]."""
+    spans = []
+    for start, end in find_text_gaps(segments, duration, min_gap_s=_LOST_SPAN_MIN_S):
+        try:
+            active = audio.active_fraction(wav_path, start, end)
+        except Exception:
+            active = 1.0       # tak bisa diukur -> anggap bersuara; lebih baik
+                               # peringatan berlebih daripada lubang senyap
+        if active >= _LOST_SPAN_MIN_ACTIVE:
+            spans.append((start, end))
+    return spans
 
 
 def _cancel_log_path() -> Path:
@@ -104,7 +133,10 @@ class _ChronoWriter:
         self._pending = []          # (waktu_detik, teks_penanda), sudah urut waktu
 
     def note(self, when: float, text: str) -> None:
-        self._pending.append((when, text))
+        # Sisipkan pada posisi waktunya (bukan append): penanda lubang-tanpa-teks
+        # dihitung sekaligus untuk seluruh file, jadi bisa datang lebih dulu
+        # daripada penanda loop yang waktunya lebih awal. Waktu sama -> urutan masuk.
+        bisect.insort_right(self._pending, (when, text), key=lambda p: p[0])
 
     def line(self, line) -> None:
         self._flush_until(line.start)
@@ -128,6 +160,7 @@ class Result:
     cancelled: bool = False   # True bila dihentikan user (transkrip parsial)
     loop_detected: bool = False   # True bila terdeteksi loop/halusinasi ASR
     loop_times: list = None       # timestamp (detik) tiap onset loop, untuk pesan
+    lost_spans: list = None       # [(mulai, akhir)] bentang bersuara tanpa teks
 
 
 def transcribe_file(audio_path: str, config, sink: ProgressSink,
@@ -222,6 +255,7 @@ def transcribe_file(audio_path: str, config, sink: ProgressSink,
     chrono = _ChronoWriter(writer)   # penanda loop ditulis pada urutan waktu
     detector = LoopDetector()   # jaring pengaman: tandai loop halusinasi (brief 18)
     loop_times: list[float] = []
+    lost_spans: list = []
     lines: list[MergedLine] = []
     cancelled = False
     try:
@@ -269,9 +303,9 @@ def transcribe_file(audio_path: str, config, sink: ProgressSink,
             if callable(refine):
                 refined = refine()
             if refined:
-                r_lines, r_loop_times = _remerge_wordlevel(
+                r_lines, r_loop_times, lost_spans = _remerge_wordlevel(
                     refined, turns, config, writer, detector_cls=LoopDetector,
-                    island_max_s=island_max_s)
+                    island_max_s=island_max_s, wav_path=wav16k, duration=duration)
                 lines = r_lines
                 loop_times = r_loop_times
         # Selesai normal ATAU batal rapi: commit (.part -> .txt) atomik.
@@ -285,8 +319,13 @@ def transcribe_file(audio_path: str, config, sink: ProgressSink,
     speakers = sorted({ln.speaker for ln in lines})
     if cancelled:
         final_msg = "dihentikan (parsial)"
-    elif loop_times:
-        final_msg = f"selesai DENGAN PERINGATAN loop ({len(loop_times)}x) -> {txt_path}"
+    elif loop_times or lost_spans:
+        warn = []
+        if loop_times:
+            warn.append(f"loop {len(loop_times)}x")
+        if lost_spans:
+            warn.append(f"{len(lost_spans)} bentang tanpa teks")
+        final_msg = f"selesai DENGAN PERINGATAN ({', '.join(warn)}) -> {txt_path}"
     else:
         final_msg = f"selesai -> {txt_path}"
     sink.emit(ProgressEvent(stage="done", fraction=1.0, message=final_msg))
@@ -294,17 +333,22 @@ def transcribe_file(audio_path: str, config, sink: ProgressSink,
     _cleanup_wav(wav16k, work_dir, wav_stereo)
     return Result(txt_path=txt_path, lines=lines, duration=duration,
                   speakers=speakers, cancelled=cancelled,
-                  loop_detected=bool(loop_times), loop_times=loop_times)
+                  loop_detected=bool(loop_times), loop_times=loop_times,
+                  lost_spans=lost_spans)
 
 
 def _remerge_wordlevel(refined, turns, config, writer, detector_cls,
-                       island_max_s=None):
+                       island_max_s=None, wav_path=None, duration=None):
     """Re-merge segmen word-level jadi output final & tulis ULANG .part (brief 27).
 
     Dipakai hanya pada selesai-normal. Menjalankan merge + loop-detector yang SAMA
     seperti jalur streaming, tapi atas segmen ber-word-timestamp -> atribusi speaker
     per-kalimat lebih presisi. Teks sama (decode identik) jadi peringatan loop juga
-    sama. Kembalikan (lines, loop_times)."""
+    sama.
+
+    Bila wav_path diberikan, juga mencari bentang bersuara tanpa teks (sesudah
+    pangkas loop) dan menandainya — tanpa wav_path (skrip diagnostik lama) langkah
+    itu dilewati. Kembalikan (lines, loop_times, lost_spans)."""
     if island_max_s is None:      # pemanggil lama (skrip diagnostik) -> knob sherpa
         island_max_s = getattr(config, "merge_island_max_s", 4.0)
     merger = StreamingMerger(turns, island_max_s=island_max_s,
@@ -321,6 +365,16 @@ def _remerge_wordlevel(refined, turns, config, writer, detector_cls,
     # Kumpulkan output berurutan (note & line) dulu, baru tulis ulang .part sekali.
     items = []            # ("note", (waktu, str)) | ("line", MergedLine)
     loop_times: list[float] = []
+
+    # Lubang dihitung SESUDAH pangkas loop: sebelum dipangkas, loop "Thank you."
+    # per-jendela justru menutupi lubangnya (jarak antar-salinan < 60 dtk).
+    lost_spans = []
+    if wav_path is not None:
+        if duration is None:
+            duration = audio.wav_duration_seconds(wav_path)
+        lost_spans = _find_lost_spans(refined, wav_path, duration)
+        for start, end in lost_spans:
+            items.append(("note", (start, _lost_span_note(start, end))))
 
     def _flush_trim_notes(until: float) -> None:
         """Penanda untuk pangkas lintas-segmen, disisipkan pada urutan waktunya."""
@@ -357,7 +411,7 @@ def _remerge_wordlevel(refined, turns, config, writer, detector_cls,
             chrono.line(payload)
             lines.append(payload)
     chrono.flush()
-    return lines, loop_times
+    return lines, loop_times, lost_spans
 
 
 class _QueueProgressSink(ProgressSink):

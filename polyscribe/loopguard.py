@@ -165,6 +165,31 @@ def collapse_stream_repeats(segments, min_len: int = 2, max_len: int = 15,
     return out, times
 
 
+def find_text_gaps(segments, duration: float, min_gap_s: float = 60.0):
+    """Bentang >= min_gap_s detik tanpa satu segmen ASR pun. Kembalikan [(mulai, akhir)].
+
+    Kenapa perlu (bug 2026-11-12, `Standard recording 2`): faster-whisper macet
+    mengulang "Thank you." satu kali per jendela 30 dtk dari 00:28 sampai 09:00.
+    `collapse_stream_repeats` memangkasnya dengan benar, tapi yang tersisa adalah
+    lubang 8,5 menit — dan penanda loop hanya menyebut TITIK mulainya. User tak
+    bisa tahu sebanyak apa yang hilang. Fungsi ini melihat HASIL (sesudah pangkas),
+    jadi menangkap lubang apa pun asalnya: loop yang dipangkas, decoder yang
+    melompati jendela, atau peredam halusinasi yang salah membuang ucapan.
+
+    Tepi file ikut dihitung (0 -> segmen pertama, segmen terakhir -> akhir audio).
+    Tak menilai apakah lubang itu hening — itu tugas pemanggil (lihat
+    audio.active_fraction)."""
+    gaps = []
+    cursor = 0.0
+    for seg in sorted(segments, key=lambda s: s.start):
+        if seg.start - cursor >= min_gap_s:
+            gaps.append((cursor, seg.start))
+        cursor = max(cursor, seg.end)
+    if duration - cursor >= min_gap_s:
+        gaps.append((cursor, duration))
+    return gaps
+
+
 def collapse_repeats(text: str, **kwargs):
     """Versi string: pangkas frasa berulang di dalam satu teks jadi satu instans.
 

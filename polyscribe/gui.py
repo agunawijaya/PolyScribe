@@ -28,6 +28,7 @@ from . import keystore
 from .asr.cloud import list_providers, get_provider_info
 from .config import Config
 from .diarization import pyannote_availability
+from .formatting import format_span, format_timestamp
 from .pipeline import run_pipeline_to_queue, log_cancel_event
 from .progress import ProgressEvent
 
@@ -697,19 +698,28 @@ class PolyScribeApp:
         if res.cancelled:
             self.stage_label.config(text="Dihentikan — transkrip parsial disimpan.")
             self.result_label.config(text=f"Parsial: {res.txt_path}")
-        elif getattr(res, "loop_detected", False):
+        elif getattr(res, "loop_detected", False) or getattr(res, "lost_spans", None):
             # User HARUS tahu hasilnya mungkin rusak — jangan gagal senyap.
             n = len(res.speakers)
-            self.stage_label.config(text="Selesai DENGAN PERINGATAN loop ASR.")
+            self.stage_label.config(text="Selesai DENGAN PERINGATAN.")
             self.result_label.config(
-                text=f"Selesai ({n} pembicara), TAPI ada dugaan loop: {res.txt_path}")
-            stamps = ", ".join(f"{int(t)//60:02d}:{int(t)%60:02d}"
-                               for t in (res.loop_times or []))
+                text=f"Selesai ({n} pembicara), TAPI perlu diperiksa: {res.txt_path}")
+            parts = []
+            if getattr(res, "loop_detected", False):
+                stamps = ", ".join(f"{int(t)//60:02d}:{int(t)%60:02d}"
+                                   for t in (res.loop_times or []))
+                parts.append("Terdeteksi kemungkinan loop/halusinasi pada transkripsi "
+                             f"di sekitar: {stamps}.")
+            if getattr(res, "lost_spans", None):
+                spans = "\n".join(
+                    f"  • {format_timestamp(a)} – {format_timestamp(b)} ({format_span(b - a)})"
+                    for a, b in res.lost_spans)
+                parts.append("Bagian BERSUARA berikut tak punya teks sama sekali — "
+                             f"ucapan di situ mungkin hilang:\n{spans}")
             messagebox.showwarning(
-                "Kemungkinan loop ASR",
-                "Terdeteksi kemungkinan loop/halusinasi pada transkripsi di sekitar: "
-                f"{stamps}.\n\nBagian bertanda '=== PERINGATAN' di dalam .txt mungkin "
-                "rusak/berulang. Silakan periksa bagian tersebut.")
+                "Transkrip perlu diperiksa",
+                "\n\n".join(parts) + "\n\nBagian bertanda '=== PERINGATAN' di dalam "
+                ".txt perlu diperiksa.")
         else:
             n = len(res.speakers)
             self.stage_label.config(text="Selesai.")

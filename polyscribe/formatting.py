@@ -25,6 +25,12 @@ def format_timestamp(seconds: float) -> str:
     return f"{h:02d}:{m:02d}:{s:02d}"
 
 
+def format_span(seconds: float) -> str:
+    """detik -> "8 mnt 31 dtk" — durasi untuk pesan peringatan, bukan timestamp."""
+    m, s = divmod(max(0, int(round(seconds))), 60)
+    return f"{m} mnt {s} dtk" if m else f"{s} dtk"
+
+
 def format_line(line: MergedLine) -> str:
     ts = format_timestamp(line.start)
     return f"[{ts}] {line.speaker}:{LRM} {line.text}"

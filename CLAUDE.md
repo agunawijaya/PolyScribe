@@ -140,7 +140,8 @@ terpasang (Store bermasalah untuk native lib & PyInstaller).
     vendor\      whisper-cli\ (binary Vulkan + dll)
     scripts\     download_models.py, benchmark_backends.py, tester_diar_count.py
     prompts\scripts\  make_fixtures.py + skrip diagnostik/uji per-brief
-    tests\       test_*.py (10 file, 75 tes), fixtures\ (klip uji incl. Arab)
+    tests\       test_*.py (16 file, 163 tes), fixtures\ (klip uji incl. Arab;
+                 di-.gitignore — TAK ikut clone, buat ulang per mesin)
 
 **Dependency inti.** faster-whisper, sherpa-onnx, onnxruntime, soundfile, numpy,
 imageio-ffmpeg (runtime); pyinstaller (build); tkinter (GUI, bawaan). **Mode Akurat
@@ -211,7 +212,8 @@ Setup tambahan untuk mesin ber-GPU NVIDIA (brief NVIDIA_00/01/02):
 Reproduksi di mesin lain (pakai versi terkunci):
     & $py -m pip install -r requirements.lock.txt
 
-Unit test (100 hijau; jalankan semua 11 file di tests\):
+Unit test (jalankan semua 16 file di tests\; 4 tes butuh tests\fixtures\ — Std-11 &
+klip Arab — dan GAGAL di mesin yang belum punya fixture, mis. laptop NVIDIA 2026-11-12):
     & Get-ChildItem tests\test_*.py | ForEach-Object { & $py $_.FullName }
     # atau per file, mis.:  & $py tests\test_merge.py ; & $py tests\test_diarizer_toggle.py
 
@@ -228,6 +230,8 @@ Unit test (100 hijau; jalankan semua 11 file di tests\):
     # prompt Inggris pada audio Arab bikin whisper MENERJEMAHKAN; prompt Arab bikin
     # output runtuh. Jangan menambah bahasa tanpa mengukur di fixture bahasa itu.
     allow_vulkan           = True
+    asr_stuck_restart      = True         # faster-whisper: decode ulang ber-konteks
+                                          # segar saat macet (bug 2026-11-12)
     use_word_refine        = True
     use_speaker_merge      = True         # hanya berlaku untuk sherpa
     use_itd_split          = True         # hanya berlaku untuk sherpa
@@ -309,6 +313,31 @@ Unit test (100 hijau; jalankan semua 11 file di tests\):
         ini praktis TAK BERGUNA untuk rapat; tetap tersimpan sbg opsi coba-coba.
     Kalau menambah provider baru: WAJIB isi `max_size_mb`/`max_duration_s`/
     `auto_chunks` di registry, atau validasi akan lewat diam-diam.
+
+**faster-whisper (jalur NVIDIA) — konteks macet (2026-11-12, detail:
+`prompts\results\BUG_2026-11-12_loop_menelan_8menit_result.md`):**
+12. **Hasil decode CUDA itu UNDIAN.** Tiga run file yang sama (WAV identik) memberi
+    tanda baca berbeda per wilayah: `condition_on_previous_text` membuat tiap jendela
+    bergantung pada jendela sebelumnya, dan nondeterminisme float16 cukup untuk
+    membelokkannya. **Satu run tak cukup untuk menyimpulkan A/B apa pun di jalur ini.**
+    Wujud macet: loop "Thank you." per jendela (menelan 8,5 mnt di Std-2) dan mode
+    tanpa tanda baca (huruf kecil semua, ATAU potongan subtitle berhuruf kapital).
+    Ditangani watchdog `StuckWatch` (decode ulang dari titik macet dgn konteks
+    kosong). Ambang (3 salinan/30 dtk; 4 segmen tanpa tanda baca apa pun — koma
+    pun tidak) baru diukur di SATU rekaman; deteksi teks polos HANYA untuk bahasa
+    di `BARE_LANGUAGES` ("en"). Di mode `--language auto` (rekaman campur bahasa),
+    kriteria ini dievaluasi PER SEGMEN terhadap bahasa yang terdeteksi Whisper utk
+    segmen itu — bukan dimatikan untuk seluruh run hanya karena `primary_language`
+    konfigurasinya "auto" (gap yang diperbaiki 2026-11-16: sebelumnya mode auto
+    mematikan deteksi ini bahkan di bentang berbahasa Inggris, padahal bug asalnya
+    ditemukan di audio Inggris).
+13. **whisper.cpp (AMD) TAK punya watchdog ini** — hanya penanda bentang bersuara tanpa
+    teks (pipeline, semua backend). Kalau penanda "TANPA TEKS" muncul di laptop AMD,
+    itu kandidat untuk restart serupa via `--offset-t`.
+14. **pyannote jatuh ke CPU di RTX 4060 8 GB** karena faster-whisper dimuat ke GPU
+    lebih dulu (sisa VRAM < 4 GB). Diarization 74 mnt = 79 mnt. Padahal pipeline
+    BERURUTAN (diarize selesai dulu, ASR sesudahnya) — memuat ASR sesudah diarize
+    kemungkinan membebaskan CUDA untuk pyannote. BELUM dikerjakan/diukur.
 
 **Ditunda (ruang lingkup beku):** packaging .exe, distribusi.
 **Aktif, bukan lagi ditunda:** profil NVIDIA — lihat `HANDOFF_NVIDIA_PM.md`.

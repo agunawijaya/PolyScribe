@@ -69,6 +69,11 @@ class Config:
     # lebih lambat & keheningan panjang ikut diproses (kadang halusinasi). Untuk
     # audio single-speaker bersih, set True bisa lebih cepat.
     vad_filter: bool = False
+    # Watchdog macet faster-whisper (bug 2026-11-12): bila teks identik berulang
+    # menyebar lintas jendela (mis. satu "Thank you." per 30 dtk), decode ulang dari
+    # situ dengan konteks segar. False = perilaku lama (hanya dipangkas loopguard,
+    # ucapan di bawahnya hilang). Tak berlaku bila vad_filter=True.
+    asr_stuck_restart: bool = True
     # Initial prompt: contoh text yang di-prepend sebelum decode. Berguna untuk
     # "nudge" Whisper ke pola output tertentu — mis. tanda baca lengkap, atau
     # nama-nama peserta/istilah teknis. Kosong = tak ada nudge. Efek verifikasi

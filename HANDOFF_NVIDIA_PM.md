@@ -136,3 +136,31 @@ Fokus: jalankan app ini dengan benar & cepat di laptop NVIDIA.
    Baru setelah probe selesai, Programmer mulai bekerja.
 
 Selamat bekerja. Bukti di atas klaim; file penuh di atas klip; jujur di atas rapi.
+
+
+## Keputusan: NeMo / VibeVoice — JANGAN dikejar tanpa alasan sensitif yang nyata
+(Ditambah PM, 2026-09-30, setelah user membuka jalur cloud STT opt-in.)
+
+Konteks: kebutuhan user (akurasi + kecepatan) sudah terjawab dua arah di mesin ini —
+kecepatan dari CUDA offline (~7,5x realtime, terukur), akurasi dari cloud
+(Deepgram/Groq, opt-in per rekaman). Celah yang akan diisi NeMo sudah tertutup
+untuk kasus umum.
+
+Keputusan: nilai NeMo/VibeVoice sekarang RENDAH. JANGAN habiskan siklus
+mengintegrasikannya sebagai default.
+
+Satu-satunya kasus yang membuat NeMo layak diuji: rekaman SENSITIF (HR/legal/M&A)
+yang TIDAK BOLEH ke cloud, DAN kualitas offline (pyannote) untuk rekaman itu
+benar-benar jadi masalah BERULANG. Kalau syarat itu tidak terpenuhi -> lewati.
+
+Kalau syarat terpenuhi, sebelum adopsi:
+- Uji di AUDIO ASLI user + ground-truth (segmen terkoreksi), di mesin NVIDIA.
+- Adopsi HANYA kalau JELAS mengalahkan pyannote pada audio itu. Bukti, bukan benchmark.
+
+Rambu yang harus diingat (dari benchmark Neosophie, audio Jepang):
+- NeMo Clustering setara pyannote untuk rapat, kadang lebih buruk.
+- NeMo Sortformer sadar-overlap TAPI dibatasi maks 4 pembicara -> tak berguna untuk
+  rapat 6-8 orang (kasus utama user).
+- Benchmark itu bahasa Jepang; angkanya TIDAK transfer ke EN/AR/ID.
+- VibeVoice = model gabungan ASR+diarization (ganti seluruh pipeline, bukan tukar
+  modul) + lemah non-Inggris/Mandarin + redundan dengan cloud. Bukan kandidat.

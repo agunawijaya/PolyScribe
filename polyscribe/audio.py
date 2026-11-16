@@ -61,6 +61,34 @@ def wav_duration_seconds(wav_path: str) -> float:
         return frames / float(rate) if rate else 0.0
 
 
+def active_fraction(wav_path: str, start: float, end: float,
+                    frame_s: float = 0.5, floor_db: float = -40.0) -> float:
+    """Porsi (0..1) frame 0,5 dtk di [start, end) yang lebih keras dari floor_db dBFS.
+
+    Ukuran kasar "ada suara atau tidak" — BUKAN detektor ucapan. Dipakai untuk
+    membedakan bentang tanpa teks yang memang hening (jeda rapat, rekaman dibisukan)
+    dari bentang yang bersuara tapi teksnya hilang. Bug 2026-11-12: bentang 8,5 menit
+    yang hilang berada di -34..-21 dBFS dengan 100 % frame di atas -40 dBFS, sama
+    persis dengan bagian yang tertranskripsi normal.
+    """
+    import numpy as np
+    import soundfile as sf
+
+    with sf.SoundFile(str(wav_path)) as f:
+        rate = f.samplerate
+        f.seek(max(0, int(start * rate)))
+        samples = f.read(max(0, int((end - start) * rate)), dtype="float32",
+                         always_2d=True)[:, 0]
+
+    hop = int(frame_s * rate)
+    usable = len(samples) // hop * hop
+    if usable == 0:
+        return 0.0
+    frames = samples[:usable].reshape(-1, hop)
+    rms_db = 20 * np.log10(np.sqrt((frames ** 2).mean(axis=1)) + 1e-9)
+    return float((rms_db > floor_db).mean())
+
+
 def decode_to_16k_stereo(src_path: str, out_wav_path: str):
     """Decode ke WAV 16 kHz STEREO untuk memanen isyarat arah (ILD/ITD).
 
