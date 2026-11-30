@@ -24,13 +24,15 @@ import queue
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from . import keystore
+from . import keystore, speakers
 from .asr.cloud import list_providers, get_provider_info
 from .config import Config
 from .diarization import pyannote_availability
-from .formatting import format_span, format_timestamp
+from .formatting import (format_span, format_timestamp, md_path_for,
+                         output_path_for, sidecar_path_for)
 from .pipeline import run_pipeline_to_queue, log_cancel_event
 from .progress import ProgressEvent
+from .speaker_dialog import SpeakerDialog
 
 
 # Label mode pelabelan pembicara (brief 37) -> config.diarizer_choice.
@@ -61,6 +63,8 @@ MODE_HINT = {
     MODE_FAST: "Cepat (sherpa): jauh lebih cepat; pertukaran cepat kadang terlebur "
                "jadi satu pembicara.",
 }
+
+LEGACY_HINT = "Transkrip lama — proses ulang untuk mengenali pembicara"
 
 # Backend ASR — offline default (batasan keras CLAUDE.md).
 BACKEND_OFFLINE = "Offline (bawaan — Whisper large-v3, tanpa internet)"
@@ -108,6 +112,7 @@ class PolyScribeApp:
         # diarization tak membekukan UI (FINDING-2). Jembatan = multiprocessing.Queue.
         self.audio_path: str | None = None
         self.result_path: str | None = None
+        self.speaker_dialog: SpeakerDialog | None = None
         self.queue: "mp.Queue | None" = None
         self.cancel_event = None          # multiprocessing.Event saat jalan
         self.worker: "mp.Process | None" = None
@@ -251,12 +256,22 @@ class PolyScribeApp:
         self.result_row.grid(row=11, column=0, sticky="ew", **pad)
         self.result_row.columnconfigure(0, weight=1)
         self.result_label = ttk.Label(self.result_row, text="", anchor="w",
-                                      wraplength=380)
+                                      wraplength=640)
         self.result_label.grid(row=0, column=0, sticky="ew")
-        self.open_file_btn = ttk.Button(self.result_row, text="Buka file",
+        buttons = ttk.Frame(self.result_row)
+        buttons.grid(row=1, column=0, sticky="w", pady=(4, 0))
+        self.open_file_btn = ttk.Button(buttons, text="Buka file",
                                         command=self.on_open_file)
-        self.open_folder_btn = ttk.Button(self.result_row, text="Buka folder",
+        self.open_folder_btn = ttk.Button(buttons, text="Buka folder",
                                           command=self.on_open_folder)
+        self.open_md_btn = ttk.Button(buttons, text="Buka .md",
+                                      command=self.on_open_md)
+        self.speakers_btn = ttk.Button(buttons, text="Kenali pembicara…",
+                                       command=self.on_identify_speakers)
+        # Alasan kenapa "Kenali pembicara" nonaktif (kosong bila aktif).
+        self.speakers_hint = ttk.Label(self.result_row, text="", anchor="w",
+                                       foreground="gray40", wraplength=640)
+        self.speakers_hint.grid(row=2, column=0, sticky="w")
         # Tombol hasil disembunyikan sampai ada output.
         self._hide_result_buttons()
 
@@ -538,6 +553,21 @@ class PolyScribeApp:
         if path:
             self.audio_path = path
             self.file_label.config(text=os.path.basename(path))
+            self._show_existing_transcript()
+
+    def _show_existing_transcript(self):
+        """File yang sudah pernah diproses: hasilnya bisa dibuka lagi, termasuk
+        Kenali pembicara — tanpa memproses ulang audio."""
+        self._close_speaker_dialog()
+        txt = output_path_for(self.audio_path)
+        if txt.exists():
+            self.result_path = str(txt)
+            self.result_label.config(text=f"Transkrip yang sudah ada: {txt}")
+            self._show_result_buttons()
+        else:
+            self.result_path = None
+            self.result_label.config(text="")
+            self._hide_result_buttons()
 
     def on_start(self):
         if not self.audio_path:
@@ -581,6 +611,8 @@ class PolyScribeApp:
                     return
 
         # Kunci input selama proses; siapkan kanal pekerja.
+        # Dialog lama harus ditutup: run ini akan menimpa file yang dipegangnya.
+        self._close_speaker_dialog()
         self._set_running(True)
         self._clear_text()
         self._hide_result_buttons()
@@ -633,6 +665,28 @@ class PolyScribeApp:
     def on_open_folder(self):
         if self.result_path:
             self._open_path(os.path.dirname(self.result_path))
+
+    def on_open_md(self):
+        if self.result_path:
+            self._open_path(str(md_path_for(self.result_path)))
+
+    def on_identify_speakers(self):
+        if not self.result_path:
+            return
+        if self.speaker_dialog is not None and self.speaker_dialog.is_open():
+            self.speaker_dialog.focus()
+            return
+        try:
+            self.speaker_dialog = SpeakerDialog(
+                self.root, sidecar_path_for(self.result_path),
+                on_saved=self._show_result_buttons)
+        except (OSError, ValueError, KeyError) as e:
+            messagebox.showerror("Tidak bisa membuka data pembicara", str(e))
+
+    def _close_speaker_dialog(self):
+        if self.speaker_dialog is not None:
+            self.speaker_dialog.close()
+            self.speaker_dialog = None
 
     # --- Loop antrean (thread utama) ---------------------------------------
     def _poll_queue(self):
@@ -726,6 +780,12 @@ class PolyScribeApp:
             self.result_label.config(
                 text=f"Selesai ({n} pembicara): {res.txt_path}")
         self._show_result_buttons()
+        if res.output_warnings:
+            messagebox.showwarning("Sebagian file hasil tidak tertulis",
+                                   "\n".join(res.output_warnings))
+        # Buka sekali, hanya bila run INI menghasilkan sidecar.
+        if res.sidecar_path and res.lines:
+            self.on_identify_speakers()
 
     def _on_error(self, exc):
         self._set_bar_determinate()
@@ -763,6 +823,7 @@ class PolyScribeApp:
         self.backend_combo.config(state="disabled" if running else "readonly")
         self.cloud_combo.config(state="disabled" if running else "readonly")
         self.stop_btn.config(state="normal" if running else "disabled")
+        self.speakers_btn.config(state=state)
         if not running:
             self._set_bar_determinate()   # hentikan denyut kalau masih jalan
 
@@ -790,12 +851,41 @@ class PolyScribeApp:
         self.text.config(state="disabled")
 
     def _show_result_buttons(self):
-        self.open_file_btn.grid(row=0, column=1, padx=(8, 0))
-        self.open_folder_btn.grid(row=0, column=2, padx=(8, 0))
+        self.open_file_btn.grid(row=0, column=0)
+        self.open_folder_btn.grid(row=0, column=1, padx=(8, 0))
+        if self.result_path and md_path_for(self.result_path).exists():
+            self.open_md_btn.grid(row=0, column=2, padx=(8, 0))
+        else:
+            self.open_md_btn.grid_remove()
+        self._update_speakers_button()
+
+    def _update_speakers_button(self):
+        """Aktif hanya bila ada sidecar yang terbaca. .txt tanpa sidecar TIDAK
+        di-parse — user diminta memproses ulang."""
+        if not self.result_path or not os.path.exists(self.result_path):
+            self.speakers_btn.grid_remove()
+            self.speakers_hint.config(text="")
+            return
+        self.speakers_btn.grid(row=0, column=3, padx=(8, 0))
+        sidecar = sidecar_path_for(self.result_path)
+        hint = ""
+        if not sidecar.exists():
+            hint = LEGACY_HINT
+        else:
+            try:
+                if not speakers.load_sidecar(sidecar)["speakers"]:
+                    hint = "Tidak ada pembicara di transkrip ini."
+            except (OSError, ValueError) as e:
+                hint = f"Data pembicara tidak terbaca: {e}"
+        self.speakers_btn.config(state="disabled" if hint else "normal")
+        self.speakers_hint.config(text=hint)
 
     def _hide_result_buttons(self):
         self.open_file_btn.grid_remove()
         self.open_folder_btn.grid_remove()
+        self.open_md_btn.grid_remove()
+        self.speakers_btn.grid_remove()
+        self.speakers_hint.config(text="")
 
     def _open_path(self, path: str | None):
         if not path or not os.path.exists(path):

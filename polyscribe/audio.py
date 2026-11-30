@@ -53,6 +53,32 @@ def decode_to_16k_mono(src_path: str, out_wav_path: str) -> str:
     return str(out)
 
 
+def cut_clip_16k_mono(src_path: str, start: float, end: float,
+                      out_wav_path: str) -> str:
+    """Potong [start, end) dari audio ASLI jadi WAV 16 kHz mono (untuk diputar).
+    -ss sebelum -i: ffmpeg melompat langsung, tak men-decode dari awal file."""
+    cmd = [
+        get_ffmpeg_exe(),
+        "-nostdin",
+        "-y",
+        "-ss", f"{max(0.0, start):.3f}",
+        "-t", f"{max(0.1, end - start):.3f}",
+        "-i", str(src_path),
+        "-ac", str(TARGET_CHANNELS),
+        "-ar", str(TARGET_RATE),
+        "-vn",
+        "-c:a", "pcm_s16le",
+        str(out_wav_path),
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True,
+                            encoding="utf-8", errors="replace", timeout=30,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if result.returncode != 0:
+        tail = "\n".join(result.stderr.strip().splitlines()[-5:])
+        raise RuntimeError(f"ffmpeg gagal memotong klip:\n{tail}")
+    return str(out_wav_path)
+
+
 def wav_duration_seconds(wav_path: str) -> float:
     """Durasi WAV dalam detik — dibaca dari header, tanpa memuat sampelnya."""
     with wave.open(str(wav_path), "rb") as w:

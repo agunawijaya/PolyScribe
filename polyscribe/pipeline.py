@@ -161,6 +161,8 @@ class Result:
     loop_detected: bool = False   # True bila terdeteksi loop/halusinasi ASR
     loop_times: list = None       # timestamp (detik) tiap onset loop, untuk pesan
     lost_spans: list = None       # [(mulai, akhir)] bentang bersuara tanpa teks
+    sidecar_path: str = None      # None = run ini tak menulis sidecar
+    output_warnings: list = None  # sidecar/.md gagal ditulis
 
 
 def transcribe_file(audio_path: str, config, sink: ProgressSink,
@@ -252,6 +254,15 @@ def transcribe_file(audio_path: str, config, sink: ProgressSink,
     merger = StreamingMerger(turns, island_max_s=island_max_s,
                              block_max_words=getattr(config, 'merge_block_max_words', 120))
     writer = IncrementalTxtWriter(audio_path)
+    writer.meta = {
+        "duration_s": float(duration),
+        "language": config.primary_language,
+        "asr_backend": asr.name,
+        "diarizer": diarizer.name,
+        # Turn sesudah cleanup + relabel: labelnya sama dengan label di baris.
+        "turns": [{"start": float(t.start), "end": float(t.end),
+                   "speaker": t.speaker} for t in turns],
+    }
     chrono = _ChronoWriter(writer)   # penanda loop ditulis pada urutan waktu
     detector = LoopDetector()   # jaring pengaman: tandai loop halusinasi (brief 18)
     loop_times: list[float] = []
@@ -309,6 +320,7 @@ def transcribe_file(audio_path: str, config, sink: ProgressSink,
                 lines = r_lines
                 loop_times = r_loop_times
         # Selesai normal ATAU batal rapi: commit (.part -> .txt) atomik.
+        writer.meta["cancelled"] = cancelled
         writer.close()
     except BaseException:
         # Error/kill di tengah: JANGAN timpa .txt lama yang mungkin bagus.
@@ -328,13 +340,18 @@ def transcribe_file(audio_path: str, config, sink: ProgressSink,
         final_msg = f"selesai DENGAN PERINGATAN ({', '.join(warn)}) -> {txt_path}"
     else:
         final_msg = f"selesai -> {txt_path}"
+    for warning in writer.warnings:
+        final_msg += f" | PERINGATAN: {warning}"
     sink.emit(ProgressEvent(stage="done", fraction=1.0, message=final_msg))
 
     _cleanup_wav(wav16k, work_dir, wav_stereo)
     return Result(txt_path=txt_path, lines=lines, duration=duration,
                   speakers=speakers, cancelled=cancelled,
                   loop_detected=bool(loop_times), loop_times=loop_times,
-                  lost_spans=lost_spans)
+                  lost_spans=lost_spans,
+                  sidecar_path=(str(writer.sidecar_path)
+                                if writer.sidecar_written else None),
+                  output_warnings=writer.warnings)
 
 
 def _remerge_wordlevel(refined, turns, config, writer, detector_cls,

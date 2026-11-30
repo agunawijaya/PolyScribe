@@ -130,6 +130,9 @@ terpasang (Store bermasalah untuk native lib & PyInstaller).
 **Struktur folder (ringkas).**
     polyscribe\  audio.py, pipeline.py, merge.py, formatting.py, progress.py,
                  loopguard.py, spatial.py, hardware.py, cli.py, gui.py,
+                 speakers.py + speaker_dialog.py (Kenali Pembicara; tiap run juga
+                       menulis <nama>.polyscribe.json = sumber kebenaran + <nama>.md,
+                       kontrak docs\OUTPUT_FORMAT.md),
                  keystore.py (2026-09-21, credential vault untuk API cloud),
                  asr\ (base, faster_whisper_backend, whispercpp_backend,
                        cloud\ = base, registry, google_web, groq, openai,

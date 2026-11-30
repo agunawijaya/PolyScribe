@@ -219,6 +219,8 @@ def main(argv=None) -> int:
     print(f"\nDurasi audio : {result.duration:.1f}s")
     print(f"Pembicara    : {len(result.speakers)} ({', '.join(result.speakers)})")
     print(f"Output       : {result.txt_path}")
+    for warning in result.output_warnings or []:
+        print(f"Peringatan   : {warning}", file=sys.stderr)
     if result.loop_detected:
         stamps = ", ".join(f"{int(t)//60:02d}:{int(t)%60:02d}"
                            for t in (result.loop_times or []))

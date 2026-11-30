@@ -6,9 +6,12 @@ jadi mojibake. Karakter Arab sudah membawa arah RTL-nya sendiri; kita TIDAK
 membalik apa pun, biarkan viewer yang urus bidi.
 """
 
+import json
 import os
+from datetime import datetime
 from pathlib import Path
 
+from . import speakers as spk
 from .merge import MergedLine
 
 
@@ -53,6 +56,109 @@ def write_txt(lines: list[MergedLine], audio_path: str) -> str:
     return str(out)
 
 
+# --- Sidecar & render ulang (docs/OUTPUT_FORMAT.md) ---------------------------
+
+def sidecar_path_for(audio_path: str) -> Path:
+    return output_path_for(audio_path).with_suffix(spk.SIDECAR_SUFFIX)
+
+
+def md_path_for(audio_path: str) -> Path:
+    return output_path_for(audio_path).with_suffix(".md")
+
+
+def _write_atomic(path, content: str, encoding: str, newline=None) -> None:
+    """Tulis ke .part lalu os.replace — file lama tak pernah setengah-tertimpa."""
+    path = Path(path)
+    part = path.with_suffix(path.suffix + ".part")
+    with open(part, "w", encoding=encoding, newline=newline) as fh:
+        fh.write(content)
+    os.replace(part, path)
+
+
+def render_txt_from_sidecar(data: dict) -> str:
+    """Isi .txt dari sidecar, dengan nama tampilan menggantikan label mentah."""
+    out = []
+    for e in data["entries"]:
+        if e["type"] == "note":
+            out.append(e["text"])
+        else:
+            name = spk.display_name(e["speaker"], data["speakers"])
+            out.append(format_line(MergedLine(e["start"], e["end"], name, e["text"])))
+    return "".join(line + "\n" for line in out)
+
+
+def _talk_time(seconds: float) -> str:
+    # Di bawah semenit ditulis detik, supaya tak muncul "0 mnt".
+    if seconds < 60:
+        return f"{int(seconds + 0.5)} dtk"
+    return f"{int(seconds / 60 + 0.5)} mnt"
+
+
+def render_md_from_sidecar(data: dict) -> str:
+    """Isi .md sesuai kontrak §3."""
+    mapping = data["speakers"]
+    colors = spk.color_indexes(mapping)
+    stats = spk.speaker_stats(data)
+    people = spk.groups(mapping)
+    total = sum(s["duration_s"] for s in stats.values())
+
+    def emoji(label):
+        return spk.PALETTE[colors[label]][0]
+
+    blocks = [
+        f"# {Path(data['audio_file']).stem}",
+        f"**Tanggal:** {data['created_at'][:10]} · "
+        f"**Durasi:** {format_timestamp(data['duration_s'])} · "
+        f"**Pembicara:** {len(people)}",
+    ]
+
+    table = ["| | Pembicara | Durasi bicara |", "|---|---|---|"]
+    for group in people:
+        seconds = sum(stats[label]["duration_s"] for label in group)
+        percent = int(100.0 * seconds / total + 0.5) if total > 0 else 0
+        name = spk.display_name(group[0], mapping).replace("|", "\\|")
+        table.append(f"| {emoji(group[0])} | **{name}** | "
+                     f"{_talk_time(seconds)} ({percent}%) |")
+    blocks += ["\n".join(table), "---"]
+
+    # Entry berurutan milik orang yang sama berbagi satu header; tiap entry tetap
+    # paragraf sendiri. Teks selalu di baris sumber di bawah header (bidi).
+    person_of = {label: i for i, group in enumerate(people) for label in group}
+    current = None
+    for e in data["entries"]:
+        if e["type"] == "note":
+            blocks.append(f"> ⚠️ {e['text']}")
+            current = None
+            continue
+        person = person_of[e["speaker"]]
+        if person == current:
+            blocks.append(e["text"])
+        else:
+            first = people[person][0]
+            header = (f"{emoji(first)} **{spk.display_name(first, mapping)}** · "
+                      f"`{format_timestamp(e['start'])}`")
+            blocks.append(f"{header}\n{e['text']}")
+            current = person
+
+    return "\n\n".join(blocks) + "\n"
+
+
+def write_sidecar(path, data: dict) -> None:
+    _write_atomic(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n",
+                  encoding="utf-8")
+
+
+def write_txt_from_sidecar(path, data: dict) -> None:
+    # newline=None sama dengan penulis .txt saat run (CRLF di Windows), supaya
+    # render ulang tanpa rename byte-identik dengan hasil run.
+    _write_atomic(path, render_txt_from_sidecar(data), encoding="utf-8-sig")
+
+
+def write_md_from_sidecar(path, data: dict) -> None:
+    _write_atomic(path, render_md_from_sidecar(data), encoding="utf-8",
+                  newline="\n")
+
+
 class IncrementalTxtWriter:
     """Penulis .txt yang meng-append baris begitu final — bukan sekali tulis di
     akhir. Kalau run panjang terputus (mesin sleep/di-kill), transkrip parsial
@@ -73,6 +179,17 @@ class IncrementalTxtWriter:
         self.part_path = self.path.with_suffix(self.path.suffix + ".part")
         self._fh = None   # dibuka malas di write_line pertama
 
+        # Bahan sidecar: salinan apa yang ditulis ke .txt, dalam urutan tulis.
+        # Pipeline melengkapi `meta` (durasi, bahasa, backend, turns, cancelled).
+        self.audio_path = audio_path
+        self.sidecar_path = sidecar_path_for(audio_path)
+        self.md_path = md_path_for(audio_path)
+        self.meta: dict = {}
+        self.entries: list[dict] = []
+        self.created_at = datetime.now().astimezone().isoformat(timespec="seconds")
+        self.sidecar_written = False
+        self.warnings: list[str] = []   # sidecar/.md gagal ditulis
+
     def _ensure_open(self) -> None:
         if self._fh is None:
             # utf-8-sig menaruh BOM otomatis saat file dibuka untuk ditulis.
@@ -82,6 +199,10 @@ class IncrementalTxtWriter:
         self._ensure_open()
         self._fh.write(format_line(line) + "\n")
         self._fh.flush()   # pastikan sampai ke disk tiap baris
+        # float() karena sebagian backend memberi angka numpy (tak bisa di-JSON-kan)
+        self.entries.append({"type": "line", "start": float(line.start),
+                             "end": float(line.end), "speaker": line.speaker,
+                             "text": line.text})
 
     def write_note(self, text: str) -> None:
         """Tulis satu baris mentah (bukan baris transkrip) — mis. peringatan loop.
@@ -89,6 +210,7 @@ class IncrementalTxtWriter:
         self._ensure_open()
         self._fh.write(text + "\n")
         self._fh.flush()
+        self.entries.append({"type": "note", "text": text})
 
     def reset(self) -> None:
         """Buang isi .part streaming untuk ditulis ULANG dengan hasil word-level
@@ -99,6 +221,7 @@ class IncrementalTxtWriter:
         if self._fh is not None and not self._fh.closed:
             self._fh.close()
         self._fh = None
+        self.entries = []
         try:
             self.part_path.unlink()
         except FileNotFoundError:
@@ -117,6 +240,46 @@ class IncrementalTxtWriter:
         # Baru sekarang .txt lama tergantikan, dan hanya oleh hasil lengkap-sampai-
         # titik-henti. Rename di Windows atomik.
         os.replace(self.part_path, self.path)
+        self._write_companions()
+
+    def _sidecar_data(self) -> dict:
+        lines = [e for e in self.entries if e["type"] == "line"]
+        labels = sorted({e["speaker"] for e in lines}, key=spk.label_sort_key)
+        data = {
+            "format_version": 1,
+            "audio_file": Path(self.audio_path).name,
+            "created_at": self.created_at,
+            "duration_s": max((e["end"] for e in lines), default=0.0),
+            "language": None,
+            "asr_backend": None,
+            "diarizer": None,
+            "cancelled": False,
+        }
+        data.update(self.meta)
+        data["speakers"] = {label: {"name": None} for label in labels}
+        data["entries"] = self.entries
+        return data
+
+    def _write_companions(self) -> None:
+        """Sidecar + .md di sebelah .txt. Kegagalan di sini tidak menggagalkan
+        run (.txt sudah aman), tapi dicatat supaya user diberi tahu."""
+        try:
+            data = self._sidecar_data()
+            write_sidecar(self.sidecar_path, data)
+            self.sidecar_written = True
+        except (OSError, TypeError, ValueError) as e:
+            self.warnings.append(f"Sidecar gagal ditulis: {e}")
+            # Sidecar lama sudah tak cocok dengan .txt baru. Kalau dibiarkan,
+            # rename nanti menimpa .txt baru dengan transkrip lama.
+            try:
+                self.sidecar_path.unlink(missing_ok=True)
+            except OSError:
+                self.warnings.append(f"Hapus manual sidecar lama: {self.sidecar_path}")
+            return
+        try:
+            write_md_from_sidecar(self.md_path, data)
+        except (OSError, KeyError, ValueError) as e:
+            self.warnings.append(f".md gagal ditulis: {e}")
 
     def discard(self) -> None:
         """Batal-karena-error: tutup handle TANPA rename.
