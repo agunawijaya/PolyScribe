@@ -178,6 +178,11 @@ Aturan:
 
 ---
 
+## 3a. File terjemahan (mobile, D18)
+`<nama>.<kode bahasa>.txt` / `.md` (mis. `rapat.id.txt`) memakai format §2/§3
+persis, dengan teks per entry diganti terjemahannya; timestamp, nama, dan baris
+`note` tidak berubah. Sidecar tidak menyimpan terjemahan.
+
 ## 4. Golden files
 Set kecil pasangan (audio, sidecar, .txt, .md) dari desktop menjadi acuan uji
 untuk mobile. Audio tidak di-commit (privasi); lokasinya dicatat di
