@@ -21,6 +21,8 @@ Tata letak (2026-09-21): Notebook 2 tab.
 import multiprocessing as mp
 import os
 import queue
+import shutil
+import tempfile
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
@@ -78,6 +80,9 @@ class PolyScribeApp:
         self.audio_path: str | None = None
         self.result_path: str | None = None
         self.speaker_dialog: SpeakerDialog | None = None
+        self.work_dir: str | None = None     # folder WAV sementara run ini
+        self._asr_started = False            # event transcribe sudah datang
+        self._hard_stop = False              # proses dihentikan paksa (sebelum ASR)
         self.queue: "mp.Queue | None" = None
         self.cancel_event = None          # multiprocessing.Event saat jalan
         self.worker: "mp.Process | None" = None
@@ -237,7 +242,8 @@ class PolyScribeApp:
         # Progress bar + label tahap.
         self.bar = ttk.Progressbar(main, mode="determinate", maximum=100)
         self.bar.grid(row=8, column=0, sticky="ew", **pad)
-        self.stage_label = ttk.Label(main, text=t("run.ready"), anchor="w")
+        self.stage_label = ttk.Label(main, text=t("run.ready"), anchor="w",
+                                     wraplength=640)
         self.stage_label.grid(row=9, column=0, sticky="ew", padx=10)
 
         # Area teks hidup (cuplikan terbaru saat transkripsi jalan).
@@ -278,6 +284,15 @@ class PolyScribeApp:
 
         # Kondisi awal: Offline -> sembunyikan baris cloud.
         self._on_backend_changed()
+        # Teks status ikut dibungkus mengikuti lebar jendela (tak terpotong).
+        self.root.bind("<Configure>", self._fit_wraps, add="+")
+
+    def _fit_wraps(self, event):
+        if event.widget is not self.root:
+            return
+        width = max(300, event.width - 80)
+        for label in (self.stage_label, self.result_label, self.speakers_hint):
+            label.config(wraplength=width)
 
     def _build_keys_tab(self, parent):
         """Tab manajemen API key. Semua provider ditampilkan sbg baris; user
@@ -606,6 +621,10 @@ class PolyScribeApp:
         self.result_path = None
 
         cfg = self._build_config()
+        self._asr_started = False
+        self._hard_stop = False
+        self.work_dir = tempfile.mkdtemp(prefix="polyscribe_gui_")
+        cfg.work_dir = self.work_dir
 
         # Fallback aman (brief 37): kalau user memilih Akurat tapi model/paket
         # pyannote belum terpasang, JANGAN crash. Beri tahu ramah lalu jatuh ke
@@ -643,6 +662,37 @@ class PolyScribeApp:
             self.cancel_event.set()
         self.stop_btn.config(state="disabled")
         self.stage_label.config(text=t("status.stopping"))
+        # Diarization (pyannote/sherpa) tak memeriksa cancel_event; ASR memeriksanya
+        # di antara segmen. Selama belum ada event ASR, hentikan prosesnya.
+        if self.worker is not None and self.worker.is_alive() and not self._asr_started:
+            self._hard_stop = True
+            self._terminate_worker()
+
+    def _terminate_worker(self):
+        self.worker.terminate()
+        self.worker.join(timeout=5)
+        if self.worker.is_alive():
+            self.worker.kill()
+            self.worker.join(timeout=2)
+
+    def _on_stopped_before_asr(self):
+        """Stop sebelum ASR menulis apa pun: tak ada file baru, dan .txt lama di
+        sebelah audio TIDAK dianggap hasil run ini."""
+        self._set_bar_determinate()
+        self.bar["value"] = 0
+        self._set_running(False)
+        self.result_path = None
+        self.result_label.config(text="")
+        self._hide_result_buttons()
+        self.stage_label.config(text=t("status.stopped_before_asr"))
+        self._finish_worker_state()
+
+    def _finish_worker_state(self):
+        # Jangan mengosongkan self.queue di sini: _poll_queue masih menguras antrean.
+        if self.work_dir:
+            shutil.rmtree(self.work_dir, ignore_errors=True)
+            self.work_dir = None
+        self._hard_stop = False
 
     def on_open_file(self):
         self._open_path(self.result_path)
@@ -695,7 +745,10 @@ class PolyScribeApp:
         # native). Jangan menggantung selamanya — laporkan sebagai gagal.
         if (not finished and self.worker is not None
                 and not self.worker.is_alive() and self.queue.empty()):
-            self._on_error(RuntimeError(t("msg.worker_died")))
+            if self._hard_stop:
+                self._on_stopped_before_asr()
+            else:
+                self._on_error(RuntimeError(t("msg.worker_died")))
             finished = True
 
         if finished:
@@ -706,6 +759,8 @@ class PolyScribeApp:
             self.root.after(100, self._poll_queue)
 
     def _on_progress(self, event: ProgressEvent):
+        if event.stage == "transcribe":
+            self._asr_started = True
         key = f"stage.{event.stage}"
         label = t(key) if i18n.has(key) else event.stage
         if event.stage in DETERMINATE_STAGES:
@@ -730,6 +785,11 @@ class PolyScribeApp:
             self._append_text(event.text_snippet.strip())
 
     def _on_done(self, res):
+        if res.cancelled and not res.txt_written:
+            # Tak ada baris yang ditulis: .txt di txt_path (kalau ada) bukan hasil run ini.
+            self._on_stopped_before_asr()
+            return
+        self._finish_worker_state()
         self._set_bar_determinate()
         self.bar["value"] = 100
         self._set_running(False)

@@ -44,6 +44,7 @@ SAMPLE_MIN_S = 2.0
 SAMPLE_CLIP_S = 8.0
 SAMPLE_MAX_COUNT = 3
 QUOTE_MAX_CHARS = 140
+QUOTE_MIN_CHARS = 40
 # Satu kata diulang berturut-turut sebanyak ini = loop halusinasi.
 SAMPLE_WORD_REPEAT = 4
 RLM = "\u200f"          # Right-to-Left Mark, hanya untuk teks di layar
@@ -241,7 +242,60 @@ def is_repetitive(text: str) -> bool:
                for i in range(len(words)))
 
 
-def _sample_candidates(data: dict, label: str) -> list[dict]:
+def _clean_window_start(entry: dict, other_turns: list[dict]):
+    """Awal jendela klip (maks 8 dtk) yang tak tumpang tindih turn label lain.
+
+    Jendela dicari di DALAM baris: mulai dari awal baris, geser per 1 dtk, dan
+    akhir baris juga dicoba. Dipakai jendela bersih pertama. None = tak ada.
+    (Dulu tumpang tindih dicek untuk seluruh baris, padahal klip hanya 8 dtk.)"""
+    width = min(SAMPLE_CLIP_S, _length(entry))
+    last = entry["end"] - width
+    starts = [entry["start"] + k for k in range(int(last - entry["start"]) + 1)]
+    for t0 in starts + [last]:
+        window_end = t0 + width
+        if not any(min(window_end, turn["end"]) > max(t0, turn["start"])
+                   for turn in other_turns):
+            return t0
+    return None
+
+
+def estimate_quote(text: str, line_start: float, line_dur: float,
+                   t0: float, width: float) -> str:
+    """PERKIRAAN teks yang jatuh di jendela [t0, t0+width] dari sebuah baris.
+
+    Posisi dan panjang karakter dihitung proporsional terhadap waktu:
+        awal  = len(teks) * (t0 - start) / durasi
+        panjang = len(teks) * width / durasi   (min 40, maks 140 karakter)
+    Ini tebakan, bukan penyelarasan kata: sidecar tidak membawa word-level
+    timestamp dan kontraknya tak berubah. Potongan dipotong di batas kata, dan
+    `…` ditulis di sisi yang terpotong. Urutan karakter tak disentuh (penting untuk Arab)."""
+    text = " ".join(text.split())
+    n = len(text)
+    if n == 0 or line_dur <= 0:
+        return ""
+    a = int(n * (t0 - line_start) / line_dur)
+    a = min(max(a, 0), n)
+    length = int(round(n * width / line_dur))
+    length = min(QUOTE_MAX_CHARS, max(QUOTE_MIN_CHARS, length))
+    b = min(n, a + length)
+    if a > 0 and text[a - 1] != " ":        # awal jatuh di tengah kata -> maju ke spasi
+        space = text.find(" ", a, b)
+        if space != -1:
+            a = space + 1
+    if b < n:                               # akhir jatuh di tengah kata -> mundur ke spasi
+        space = text.rfind(" ", a, b)
+        if space > a:
+            b = space
+    piece = text[a:b].strip()
+    if a > 0:
+        piece = "…" + piece
+    if b < n:
+        piece = piece + "…"
+    return piece
+
+
+def _window_candidates(data: dict, label: str) -> list[tuple[dict, float]]:
+    """Baris label yang lolos saringan, beserta awal jendela bersihnya."""
     entries = data["entries"]
     other_turns = [turn for turn in data.get("turns") or []
                    if turn["speaker"] != label]
@@ -249,17 +303,16 @@ def _sample_candidates(data: dict, label: str) -> list[dict]:
     for i, e in enumerate(entries):
         if e["type"] != "line" or e["speaker"] != label:
             continue
-        if e["end"] - e["start"] < SAMPLE_MIN_S:
+        if _length(e) < SAMPLE_MIN_S:
             continue
         neighbours = entries[max(0, i - 1):i] + entries[i + 1:i + 2]
         if any(n["type"] == "note" for n in neighbours):
             continue
-        if any(min(e["end"], turn["end"]) > max(e["start"], turn["start"])
-               for turn in other_turns):
-            continue
         if is_repetitive(e["text"]):
             continue
-        found.append(e)
+        t0 = _clean_window_start(e, other_turns)
+        if t0 is not None:
+            found.append((e, t0))
     return found
 
 
@@ -267,43 +320,49 @@ def _length(entry: dict) -> float:
     return entry["end"] - entry["start"]
 
 
-def _to_sample(entry: dict, mixed: bool = False) -> Sample:
-    return Sample(start=entry["start"],
-                  end=min(entry["end"], entry["start"] + SAMPLE_CLIP_S),
-                  quote=snippet(entry["text"]), mixed=mixed)
+def _to_sample(entry: dict, t0: float, mixed: bool = False) -> Sample:
+    width = min(SAMPLE_CLIP_S, _length(entry))
+    return Sample(start=t0, end=t0 + width,
+                  quote=estimate_quote(entry["text"], entry["start"],
+                                       _length(entry), t0, width),
+                  mixed=mixed)
 
 
 def pick_samples(data: dict, label: str) -> list[Sample]:
-    """Maksimal 3 sampel: yang terpanjang dari tiap sepertiga rekaman; sepertiga
-    yang kosong diisi kandidat terpanjang yang tersisa. Terurut waktu.
+    """Maksimal 3 sampel: dari tiap sepertiga rekaman, baris terpanjang yang punya
+    jendela bersih; sepertiga kosong diisi kandidat terpanjang yang tersisa.
+    Terurut waktu.
 
-    Tanpa kandidat bersih: satu sampel cadangan (baris terpanjang label itu),
-    ditandai `mixed`. Daftar kosong hanya bila label tak punya baris sama sekali."""
-    candidates = _sample_candidates(data, label)
+    Tanpa kandidat bersih: satu sampel cadangan (baris terpanjang label itu, jendela
+    dari awal baris), ditandai `mixed`. Daftar kosong hanya bila label tak punya
+    baris sama sekali."""
+    candidates = _window_candidates(data, label)
     if not candidates:
         own = [e for e in _line_entries(data) if e["speaker"] == label]
         if not own:
             return []
-        # Loop baru dipakai bila memang tak ada baris lain.
         usable = [e for e in own if not is_repetitive(e["text"])] or own
-        return [_to_sample(max(usable, key=_length), mixed=True)]
+        best = max(usable, key=_length)
+        return [_to_sample(best, best["start"], mixed=True)]
 
     duration = data.get("duration_s") or max(e["end"] for e in _line_entries(data))
     third = duration / 3.0
 
-    chosen = []
+    def bucket(t0):
+        return min(2, int(t0 // third)) if third > 0 else 0
+
+    chosen: list[tuple[dict, float]] = []
     for k in range(3):
-        inside = [e for e in candidates
-                  if (min(2, int(e["start"] // third)) if third > 0 else 0) == k]
+        inside = [c for c in candidates if bucket(c[1]) == k]
         if inside:
-            chosen.append(max(inside, key=_length))
-    for e in sorted(candidates, key=_length, reverse=True):
+            chosen.append(max(inside, key=lambda c: _length(c[0])))
+    for c in sorted(candidates, key=lambda c: _length(c[0]), reverse=True):
         if len(chosen) >= SAMPLE_MAX_COUNT:
             break
-        if e not in chosen:
-            chosen.append(e)
+        if not any(c[0] is e for e, _ in chosen):
+            chosen.append(c)
 
-    return [_to_sample(e) for e in sorted(chosen, key=lambda e: e["start"])]
+    return [_to_sample(e, t0) for e, t0 in sorted(chosen, key=lambda c: c[1])]
 
 
 # --- Baca & simpan sidecar ------------------------------------------------------

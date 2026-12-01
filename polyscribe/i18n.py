@@ -81,6 +81,8 @@ STRINGS = {
         "stage.done": "Selesai",
         "status.stopping": "Menghentikan…",
         "status.stopped": "Dihentikan — transkrip parsial disimpan.",
+        "status.stopped_before_asr": "Dihentikan sebelum transkripsi — tidak ada file "
+                                     "yang ditulis.",
         "status.done_warn": "Selesai DENGAN PERINGATAN.",
         "status.done": "Selesai.",
         "status.failed": "Gagal.",
@@ -413,6 +415,8 @@ STRINGS = {
         "stage.done": "Done",
         "status.stopping": "Stopping…",
         "status.stopped": "Stopped — the partial transcript was saved.",
+        "status.stopped_before_asr": "Stopped before transcription — no file was "
+                                     "written.",
         "status.done_warn": "Done, WITH WARNINGS.",
         "status.done": "Done.",
         "status.failed": "Failed.",

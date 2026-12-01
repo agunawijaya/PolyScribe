@@ -159,6 +159,9 @@ class Result:
     duration: float
     speakers: list       # daftar label speaker unik yang muncul
     cancelled: bool = False   # True bila dihentikan user (transkrip parsial)
+    # True bila run INI menulis .txt (ada baris). False = tak ada yang ditulis,
+    # walau txt_path bisa menunjuk ke .txt lama di sebelah audio.
+    txt_written: bool = True
     loop_detected: bool = False   # True bila terdeteksi loop/halusinasi ASR
     loop_times: list = None       # timestamp (detik) tiap onset loop, untuk pesan
     lost_spans: list = None       # [(mulai, akhir)] bentang bersuara tanpa teks
@@ -203,7 +206,9 @@ def transcribe_file(audio_path: str, config, sink: ProgressSink,
                             message=i18n.t("progress.decode")))
 
     # Decode ke satu WAV 16k mono yang dipakai bersama ASR & diarization.
-    work_dir = Path(tempfile.mkdtemp(prefix="polyscribe_"))
+    work_dir = (Path(config.work_dir) if getattr(config, "work_dir", "")
+                else Path(tempfile.mkdtemp(prefix="polyscribe_")))
+    work_dir.mkdir(parents=True, exist_ok=True)
     wav16k = str(work_dir / "audio_16k_mono.wav")
     audio.decode_to_16k_mono(audio_path, wav16k)
     duration = audio.wav_duration_seconds(wav16k)
@@ -252,7 +257,7 @@ def transcribe_file(audio_path: str, config, sink: ProgressSink,
     if _is_cancelled():
         _cleanup_wav(wav16k, work_dir, wav_stereo)
         return Result(txt_path=txt_path, lines=[], duration=duration,
-                      speakers=[], cancelled=True)
+                      speakers=[], cancelled=True, txt_written=False)
 
     # --- ASR di-stream: tiap segmen langsung digabung & ditulis inkremental ---
     merger = StreamingMerger(turns, island_max_s=island_max_s,
@@ -351,6 +356,7 @@ def transcribe_file(audio_path: str, config, sink: ProgressSink,
     _cleanup_wav(wav16k, work_dir, wav_stereo)
     return Result(txt_path=txt_path, lines=lines, duration=duration,
                   speakers=speakers, cancelled=cancelled,
+                  txt_written=bool(writer.entries),
                   loop_detected=bool(loop_times), loop_times=loop_times,
                   lost_spans=lost_spans,
                   sidecar_path=(str(writer.sidecar_path)

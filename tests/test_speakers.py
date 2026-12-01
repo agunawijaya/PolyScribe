@@ -619,6 +619,128 @@ def test_pipeline_stop_writes_cancelled_sidecar():
             setattr(pipeline, key, value)
 
 
+def test_clean_window_found_inside_a_long_line():
+    """Baris 30 dtk yang tumpang tindih di ujung-ujungnya masih punya jendela 8 dtk
+    bersih di tengah (T3): klip & kutipan memakai jendela itu."""
+    entries = [_line(0, 30, text="satu dua tiga empat lima enam tujuh delapan")]
+    turns = [{"start": 0.0, "end": 10.0, "speaker": "SPEAKER_01"},
+             {"start": 22.0, "end": 30.0, "speaker": "SPEAKER_01"}]
+    got = spk.pick_samples(_sample_data(entries, turns), "SPEAKER_00")
+    assert [(s.start, s.end, s.mixed) for s in got] == [(10.0, 18.0, False)]
+    assert got[0].quote, "kutipan tak boleh kosong"
+
+
+def test_first_clean_window_is_used_not_the_last():
+    entries = [_line(0, 40, text=" ".join(f"kata{i}" for i in range(20)))]
+    turns = [{"start": 0.0, "end": 4.0, "speaker": "SPEAKER_01"},
+             {"start": 30.0, "end": 40.0, "speaker": "SPEAKER_01"}]
+    got = spk.pick_samples(_sample_data(entries, turns), "SPEAKER_00")
+    assert got[0].start == 4.0           # bukan 0 (kena), bukan yang terakhir
+
+
+def test_line_overlapping_everywhere_falls_back_to_mixed_sample():
+    entries = [_line(0, 8, text="halo semua orang")]
+    turns = [{"start": 0.0, "end": 8.0, "speaker": "SPEAKER_01"}]
+    got = spk.pick_samples(_sample_data(entries, turns), "SPEAKER_00")
+    assert [(s.start, s.end, s.mixed) for s in got] == [(0.0, 8.0, True)]
+
+
+def test_short_line_window_is_the_line_itself():
+    entries = [_line(10, 13, text="tiga detik saja")]
+    got = spk.pick_samples(_sample_data(entries), "SPEAKER_00")
+    assert [(s.start, s.end) for s in got] == [(10, 13)]
+
+
+def test_estimated_quote_is_word_cut_and_marks_both_sides():
+    vocab = [f"kata{i}" for i in range(60)]
+    text = " ".join(vocab)                              # 60 baris waktu 60 dtk
+    middle = spk.estimate_quote(text, 0.0, 60.0, 30.0, 8.0)
+    assert middle.startswith("…") and middle.endswith("…")
+    inner = middle.strip("…").split()
+    assert inner and all(w in vocab for w in inner)     # tak ada kata terpotong
+    assert len(middle.strip("…")) <= spk.QUOTE_MAX_CHARS
+    head = spk.estimate_quote(text, 0.0, 60.0, 0.0, 8.0)
+    assert not head.startswith("…") and head.endswith("…")
+    assert spk.estimate_quote("halo dunia", 0.0, 2.0, 0.0, 2.0) == "halo dunia"
+
+
+def test_estimated_quote_keeps_arabic_order_and_reading_direction():
+    text = " ".join([ARABIC] * 5)
+    piece = spk.estimate_quote(text, 0.0, 50.0, 20.0, 8.0)
+    core = piece.strip("…")
+    assert core and core in " ".join(text.split())      # urutan karakter utuh
+    assert spk.display_quote(core).endswith("‏")
+
+
+def test_estimated_quote_is_at_least_forty_characters():
+    text = "a b c d e f g h i j k l m n o p q r s t u v w x y z " * 3
+    piece = spk.estimate_quote(text, 0.0, 300.0, 100.0, 1.0)   # tebakan sangat pendek
+    assert len(piece.strip("…")) >= 30                          # 40 minus pemotongan kata
+
+
+def test_stop_during_diarization_writes_nothing_and_cleans_work_dir():
+    """Stop sebelum ASR: tak ada .txt/.md/sidecar baru, dan .txt lama di sebelah audio
+    tak dianggap hasil run ini (txt_written=False). Folder kerja dibersihkan."""
+    import threading
+    import wave
+    from polyscribe import pipeline
+    from polyscribe.config import Config
+    from polyscribe.diarization.base import SpeakerTurn
+    from polyscribe.progress import ProgressSink
+
+    stop = threading.Event()
+
+    class NoAsr:
+        name = "asr-palsu"
+
+        def load(self):
+            pass                          # pipeline memuat ASR sebelum diarization
+
+        def transcribe(self, wav, sink, cancel_event):
+            raise AssertionError("ASR tak boleh jalan setelah Stop saat diarization")
+
+    class StopDuringDiarize:
+        name = "pyannote"
+
+        def diarize(self, wav, sink, stereo_path=None):
+            stop.set()                    # pengguna menekan Stop di tengah diarization
+            return [SpeakerTurn(0.0, 4.0, "x0")]
+
+    class Sink(ProgressSink):
+        def emit(self, event):
+            pass
+
+    originals = {k: getattr(pipeline, k) for k in
+                 ("select_asr_backend", "select_diarizer", "load_diarizer_with_fallback")}
+    try:
+        pipeline.select_asr_backend = lambda caps, cfg: NoAsr()
+        pipeline.select_diarizer = lambda cfg: StopDuringDiarize()
+        pipeline.load_diarizer_with_fallback = lambda d, cfg, sink: d
+        with tempfile.TemporaryDirectory() as d:
+            audio_path = os.path.join(d, "stop.wav")
+            with wave.open(audio_path, "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(16000)
+                w.writeframes(bytes(2 * 16000 * 30))
+            old_txt = os.path.join(d, "stop.txt")
+            with open(old_txt, "w", encoding="utf-8-sig") as fh:
+                fh.write("[00:00:01] SPEAKER_00: hasil run lama\n")
+            work = os.path.join(d, "kerja")
+            res = pipeline.transcribe_file(audio_path, Config(work_dir=work), Sink(), stop)
+            assert res.cancelled and res.txt_written is False and not res.lines
+            assert res.sidecar_path is None
+            assert not os.path.exists(os.path.join(d, "stop.polyscribe.json"))
+            assert not os.path.exists(os.path.join(d, "stop.md"))
+            assert not os.path.exists(os.path.join(d, "stop.txt.part"))
+            assert open(old_txt, encoding="utf-8-sig").read() == \
+                "[00:00:01] SPEAKER_00: hasil run lama\n"
+            assert not os.path.exists(work), "folder kerja harus dibersihkan"
+    finally:
+        for key, value in originals.items():
+            setattr(pipeline, key, value)
+
+
 if __name__ == "__main__":
     tests = [v for k, v in list(globals().items()) if k.startswith("test_")]
     failed = 0

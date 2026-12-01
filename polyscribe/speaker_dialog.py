@@ -186,9 +186,10 @@ class SpeakerDialog:
         lines = [t("dlg.merge_line", others=", ".join(group[:-1]), last=group[-1],
                    name=speakers.display_name(group[0], new))
                  for group in merges]
+        # Default "Tidak": Enter tanpa berpikir tak boleh menggabung.
         return messagebox.askyesno(
             t("dlg.merge_title"), t("dlg.merge_body", lines="\n".join(lines)),
-            parent=self.win)
+            default=messagebox.NO, parent=self.win)
 
     def on_split(self, group):
         old = self.data["speakers"]

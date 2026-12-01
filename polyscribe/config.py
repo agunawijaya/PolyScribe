@@ -48,6 +48,9 @@ class Config:
     # Bahasa antarmuka ("id" | "en"). Ikut dikirim ke proses pekerja supaya pesan
     # progres & label .md senada dengan GUI. Tak memengaruhi bahasa transkripsi.
     ui_language: str = "id"
+    # Folder kerja sementara (WAV hasil decode). Kosong = pipeline membuatnya sendiri.
+    # GUI mengisinya supaya bisa dibersihkan bila Stop memaksa proses pekerja berhenti.
+    work_dir: str = ""
 
     # --- pemilihan hardware / backend ---
     build_profile: str = "amd"        # ditimpa oleh profile.json bawaan build
