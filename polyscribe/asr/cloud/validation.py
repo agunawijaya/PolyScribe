@@ -17,6 +17,7 @@ DURASI audio, bukan diukur (karena decode belum jalan pada titik validasi).
 from dataclasses import dataclass
 from pathlib import Path
 
+from ...i18n import t
 from .registry import get_provider_info
 
 
@@ -41,12 +42,11 @@ def validate_audio(provider_key: str, audio_path: str) -> Verdict:
     """
     info = get_provider_info(provider_key)
     if info is None:
-        return Verdict(ok=True, warning=f"Provider '{provider_key}' tak dikenal "
-                       "di registry — validasi ukuran/durasi dilewati.")
+        return Verdict(ok=True, warning=t("val.unknown_provider", key=provider_key))
 
     path = Path(audio_path)
     if not path.exists():
-        return Verdict(ok=False, error=f"File audio tak ditemukan: {audio_path}")
+        return Verdict(ok=False, error=t("val.file_missing", path=audio_path))
 
     duration_s = _estimate_duration(audio_path)
     if duration_s <= 0:
@@ -54,12 +54,9 @@ def validate_audio(provider_key: str, audio_path: str) -> Verdict:
         # akan gagal dgn pesan lebih baik. Cuma peringatan kalau provider punya
         # batas ketat.
         if info.max_duration_s > 0 and not info.auto_chunks:
-            return Verdict(
-                ok=True,
-                warning=f"Tak bisa mengukur durasi file. Provider "
-                f"'{info.display_name}' batas {_fmt_duration(info.max_duration_s)}. "
-                "Kalau melebihi, run akan gagal di tengah."
-            )
+            return Verdict(ok=True, warning=t(
+                "val.unmeasurable", provider=info.display_name,
+                limit=_fmt_duration(info.max_duration_s)))
         return Verdict(ok=True)
 
     wav_mb = duration_s * _WAV_BYTES_PER_SECOND / (1024 * 1024)
@@ -87,12 +84,8 @@ def validate_audio(provider_key: str, audio_path: str) -> Verdict:
     # = > 30 chunk, sepertiga kuota harian sekali klik.
     if info.key == "google_web" and duration_s > 15 * 60:
         chunk_count = int(duration_s / 30) + 1
-        warning = (
-            f"File {_fmt_duration(duration_s)} = ~{chunk_count} request ke "
-            "endpoint Google Web Speech. Rate limit ~50/hari DIBAGI dgn semua "
-            "user library speech_recognition di dunia — kemungkinan besar akan "
-            "kena limit di tengah jalan. Rekomendasi: pakai Groq atau Deepgram."
-        )
+        warning = t("val.google_web_long", duration=_fmt_duration(duration_s),
+                    count=chunk_count)
 
     return Verdict(ok=True, warning=warning)
 
@@ -130,45 +123,22 @@ def _parse_ffmpeg_duration(stderr: str) -> float:
 
 def _fmt_duration(seconds: float) -> str:
     if seconds < 60:
-        return f"{seconds:.0f} detik"
+        return t("val.seconds", value=f"{seconds:.0f}")
     if seconds < 3600:
-        return f"{seconds / 60:.1f} menit"
-    return f"{seconds / 3600:.2f} jam"
+        return t("val.minutes", value=f"{seconds / 60:.1f}")
+    return t("val.hours", value=f"{seconds / 3600:.2f}")
 
 
 def _error_duration(info, actual_s: float) -> str:
     """Pesan error yg spesifik untuk kasus 'durasi > batas'. Sebutkan solusi."""
-    if info.key == "google_cloud":
-        return (
-            f"'{info.display_name}' batas KERAS 60 detik (mode sinkron). File "
-            f"kamu {_fmt_duration(actual_s)}. Untuk file lebih panjang, pilih "
-            "provider lain — Google Cloud butuh setup GCS bucket yg belum "
-            "didukung PolyScribe.\n\n"
-            "Rekomendasi: Groq (murah, cepat), Deepgram (kualitas tertinggi)."
-        )
-    if info.key == "azure_speech":
-        return (
-            f"'{info.display_name}' batas 2 jam per file (Fast Transcription "
-            f"API). File kamu {_fmt_duration(actual_s)}. Untuk file lebih "
-            "panjang, potong dulu atau pakai provider lain.\n\n"
-            "Rekomendasi: Deepgram (10 jam), AssemblyAI (10 jam)."
-        )
-    return (
-        f"'{info.display_name}' batas {_fmt_duration(info.max_duration_s)} per "
-        f"file. File kamu {_fmt_duration(actual_s)}. Potong dulu, atau pilih "
-        "provider lain (Deepgram / AssemblyAI menerima sampai 10 jam)."
-    )
+    key = {"google_cloud": "val.dur_google_cloud",
+           "azure_speech": "val.dur_azure"}.get(info.key, "val.dur_generic")
+    return t(key, provider=info.display_name, duration=_fmt_duration(actual_s),
+             limit=_fmt_duration(info.max_duration_s))
 
 
 def _error_size(info, actual_mb: float) -> str:
-    if info.key == "google_cloud":
-        return (
-            f"'{info.display_name}' batas KERAS 10 MB (mode sinkron). Setelah "
-            f"decode WAV 16k mono, file kamu ~{actual_mb:.1f} MB. Pilih "
-            "provider lain."
-        )
-    return (
-        f"'{info.display_name}' batas {info.max_size_mb:.0f} MB per file. "
-        f"Setelah decode WAV 16k mono, file kamu ~{actual_mb:.1f} MB. Potong "
-        "dulu atau pilih provider lain."
-    )
+    key = ("val.size_google_cloud" if info.key == "google_cloud"
+           else "val.size_generic")
+    return t(key, provider=info.display_name, size=f"{actual_mb:.1f}",
+             limit=f"{info.max_size_mb:.0f}")

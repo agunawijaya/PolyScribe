@@ -10,6 +10,7 @@ yang sama sebagai jaring pengaman terakhir (mis. dipanggil dari jalur non-UI).
 
 import importlib.util
 
+from ..i18n import t
 from .base import Diarizer, SpeakerTurn
 from ..progress import ProgressEvent
 
@@ -33,14 +34,11 @@ def pyannote_availability(config) -> tuple[bool, str]:
     except ModuleNotFoundError:
         have_pyannote = False
     if not (have_torch and have_pyannote):
-        return False, ("Mode Akurat butuh PyTorch + pyannote.audio (dependency plan B, "
-                       "~GB). Pasang: pip install -r requirements-pyannote.txt")
+        return False, t("diar.need_packages")
 
     config_yaml = config.diarization_dir / "pyannote" / "config.yaml"
     if not config_yaml.exists():
-        return False, ("Mode Akurat butuh model pyannote yang belum terpasang. "
-                       "Jalankan: python scripts/download_models.py --only pyannote "
-                       "--hf-token <T> (sekali, terima lisensi di HF dulu).")
+        return False, t("diar.need_model")
 
     return True, ""
 
@@ -89,8 +87,7 @@ def load_diarizer_with_fallback(diarizer, config, sink=None) -> Diarizer:
         detail = f"{type(exc).__name__}: {exc}"
         if len(detail) > 200:
             detail = detail[:197] + "..."
-        note = ("Mode Akurat tak tersedia (gagal memuat pyannote), memakai mode Cepat. "
-                f"[{detail}]")
+        note = t("diar.fallback", detail=detail)
         if sink is not None:
             # text_snippet supaya muncul di area teks GUI & baris cuplikan CLI; message
             # untuk pendengar yang membaca message.

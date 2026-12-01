@@ -19,6 +19,8 @@ GUI ke `pip install -r requirements-cloud.txt`.
 from dataclasses import dataclass
 from typing import Optional
 
+from .i18n import t
+
 
 # Namespace di Credential Manager. Satu "service" per PolyScribe supaya lain aplikasi
 # yg juga pakai keyring tak bertabrakan dgn kita. Nama key = username field.
@@ -59,12 +61,9 @@ def set_key(provider: str, key: str) -> None:
     """
     key = (key or "").strip()
     if not key:
-        raise ValueError("Key kosong.")
+        raise ValueError(t("keys.err_empty"))
     if not available():
-        raise RuntimeError(
-            "Windows Credential Manager tak dapat diakses. Pastikan `keyring` "
-            "terpasang: pip install -r requirements-cloud.txt"
-        )
+        raise RuntimeError(t("keys.err_vault"))
     import keyring
     keyring.set_password(SERVICE_NAME, provider, key)
 

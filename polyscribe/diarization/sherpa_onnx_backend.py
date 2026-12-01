@@ -8,6 +8,7 @@ dituning di file rapat asli, bukan ditebak.
 
 from pathlib import Path
 
+from ..i18n import t
 from .base import Diarizer, SpeakerTurn
 from ..progress import ProgressEvent
 
@@ -120,7 +121,7 @@ class SherpaOnnxDiarizer(Diarizer):
         # + label "Menyiapkan…" — bukan bar diam di 0% yang dibaca user sebagai freeze.
         progress.emit(ProgressEvent(
             stage="diarize_prep", fraction=0.0,
-            message="menjalankan segmentasi awal (bisa beberapa menit di file panjang)",
+            message=t("progress.sherpa_prep"),
         ))
 
         # Callback progress dipanggil sherpa selama proses. Ia mengembalikan int

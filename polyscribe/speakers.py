@@ -11,8 +11,12 @@ Modul ini bebas Tkinter supaya bisa diuji tanpa jendela.
 import copy
 import json
 import re
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
+
+from .i18n import t
+from .loopguard import LoopDetector, _normalize, _repeat_run
 
 
 SIDECAR_SUFFIX = ".polyscribe.json"
@@ -20,8 +24,10 @@ NAME_MAX_LEN = 40
 # Field tambahan di sidecar (kontrak membolehkan): pemetaan sebelum simpan
 # terakhir, supaya "Urungkan" tetap bisa sesudah dialog/aplikasi ditutup.
 UNDO_KEY = "speakers_before_last_save"
+# Kontrak §1: nama sebuah label tepat sebelum ia masuk grup gabung.
+BEFORE_MERGE_KEY = "name_before_merge"
 
-# Palet kontrak §3: (emoji untuk .md, warna kotak di GUI, nama warna).
+# Palet kontrak §3, indeks 0-7: (emoji untuk .md, warna kotak di GUI, nama warna).
 PALETTE = [
     ("🔵", "#1f6feb", "biru"),
     ("🟢", "#2da44e", "hijau"),
@@ -38,6 +44,9 @@ SAMPLE_MIN_S = 2.0
 SAMPLE_CLIP_S = 8.0
 SAMPLE_MAX_COUNT = 3
 QUOTE_MAX_CHARS = 140
+# Satu kata diulang berturut-turut sebanyak ini = loop halusinasi.
+SAMPLE_WORD_REPEAT = 4
+RLM = "\u200f"          # Right-to-Left Mark, hanya untuk teks di layar
 
 
 # --- Nama & gabung -------------------------------------------------------------
@@ -60,13 +69,11 @@ def validate_name(name: str | None) -> str | None:
     if not cleaned:
         return None
     if ":" in cleaned:
-        raise ValueError("Nama tidak boleh mengandung titik dua (:) karena "
-                         "merusak format .txt.")
+        raise ValueError(t("name.colon"))
     if len(cleaned.splitlines()) > 1:
-        raise ValueError("Nama tidak boleh mengandung baris baru.")
+        raise ValueError(t("name.newline"))
     if len(cleaned) > NAME_MAX_LEN:
-        raise ValueError(f"Nama terlalu panjang ({len(cleaned)} karakter, "
-                         f"maksimal {NAME_MAX_LEN}).")
+        raise ValueError(t("name.too_long", length=len(cleaned), max=NAME_MAX_LEN))
     return cleaned
 
 
@@ -87,12 +94,17 @@ def merged_groups(speakers: dict) -> list[list[str]]:
     return [g for g in groups(speakers) if len(g) > 1]
 
 
+def raw_color_index(label: str) -> int:
+    """Warna = nomor label mentah (SPEAKER_09 -> 1). Tanpa nomor -> ⚫."""
+    m = re.search(r"(\d+)$", label)
+    return int(m.group(1)) % len(PALETTE) if m else len(PALETTE) - 1
+
+
 def color_indexes(speakers: dict) -> dict[str, int]:
-    """label -> indeks PALETTE. Warna milik ORANG: urut menurut label terkecil
-    tiap orang, orang ke-9 dst. mengulang. Orang hasil gabung otomatis memakai
-    warna label terkecilnya."""
-    return {label: i % len(PALETTE)
-            for i, group in enumerate(groups(speakers))
+    """label -> indeks PALETTE. Orang hasil gabung memakai warna label terkecilnya;
+    karena warna tak bergantung urutan, gabung/pisah tak menggeser warna orang lain."""
+    return {label: raw_color_index(group[0])
+            for group in groups(speakers)
             for label in group}
 
 
@@ -109,7 +121,27 @@ def apply_names(speakers: dict, typed: dict[str, str | None]) -> dict:
         for label in group:
             if new[label].get("name"):
                 new[label]["name"] = spelling
+    _track_merge_origins(speakers, new)
     return new
+
+
+def _track_merge_origins(old: dict, new: dict) -> None:
+    """Isi/hapus `name_before_merge` di `new` setelah pemetaan berubah dari `old`.
+
+    Label yang baru masuk sebuah grup mencatat namanya tepat sebelum perubahan ini.
+    Label yang tetap bersama teman segrupnya mempertahankan catatan lamanya (grup
+    yang bertambah anggota atau berganti nama masih bisa dipisah ke awal). Label
+    yang tak lagi tergabung tak butuh catatan."""
+    old_group = {label: set(g) for g in merged_groups(old) for label in g}
+    new_group = {label: set(g) for g in merged_groups(new) for label in g}
+    for label, info in new.items():
+        if label not in new_group:
+            info.pop(BEFORE_MERGE_KEY, None)
+            continue
+        companions = old_group.get(label, set()) - {label}
+        if companions & new_group[label]:
+            continue
+        info[BEFORE_MERGE_KEY] = (old.get(label) or {}).get("name")
 
 
 def new_merges(old: dict, new: dict) -> list[list[str]]:
@@ -120,15 +152,27 @@ def new_merges(old: dict, new: dict) -> list[list[str]]:
 
 
 def split_group(speakers: dict, group: list[str]) -> dict:
-    """"Pisahkan": kosongkan nama semua anggota kecuali label terkecil."""
+    """"Pisahkan": tiap anggota kembali ke nama sebelum digabung.
+
+    Kalau sementara itu nama pulihan sama dengan orang lain, hasilnya gabungan
+    baru; dialog memeriksanya lewat new_merges() dan meminta konfirmasi."""
     new = copy.deepcopy(speakers)
     members = sorted(group, key=label_sort_key)
-    for label in members[1:]:
-        new[label]["name"] = None
-    # Kasus pinggir: nama grup = label mentah anggota lain (mis. SPEAKER_00 diberi
-    # nama "SPEAKER_01"). Mengosongkan anggota saja tak memisahkan apa pun.
-    if any(set(g) & set(members[1:]) and members[0] in g for g in merged_groups(new)):
-        new[members[0]]["name"] = None
+    recorded = [label for label in members if BEFORE_MERGE_KEY in new[label]]
+    if recorded:
+        for label in recorded:
+            new[label]["name"] = new[label].pop(BEFORE_MERGE_KEY)
+    else:
+        # Gabungan tanpa catatan (sidecar dibuat sebelum field ini ada): kosongkan
+        # semua kecuali label terkecil.
+        for label in members[1:]:
+            new[label]["name"] = None
+        # Nama grup = label mentah anggota lain (mis. SPEAKER_00 dinamai
+        # "SPEAKER_01") -> label terkecil juga harus dikosongkan.
+        if any(set(g) & set(members[1:]) and members[0] in g
+               for g in merged_groups(new)):
+            new[members[0]]["name"] = None
+    _track_merge_origins(speakers, new)
     return new
 
 
@@ -160,6 +204,7 @@ class Sample:
     start: float        # detik, awal klip
     end: float          # detik, akhir klip (maks start + 8)
     quote: str
+    mixed: bool = False  # sampel cadangan: mungkin bercampur suara lain
 
 
 def snippet(text: str, limit: int = QUOTE_MAX_CHARS) -> str:
@@ -172,9 +217,34 @@ def snippet(text: str, limit: int = QUOTE_MAX_CHARS) -> str:
     return cut.rstrip() + "…"
 
 
+def display_quote(quote: str) -> str:
+    """Kutipan untuk LAYAR. Yang huruf kuat pertamanya Arab diakhiri RLM: di Tk,
+    RLM di awal tak menolong `،…` di ujung. Tak pernah dipakai untuk sidecar,
+    .txt, atau .md."""
+    for ch in quote:
+        direction = unicodedata.bidirectional(ch)
+        if direction in ("L", "R", "AL"):
+            return quote + RLM if direction == "AL" else quote
+    return quote
+
+
+def is_repetitive(text: str) -> bool:
+    """True bila teks berbau loop halusinasi, dinilai dengan alat loopguard.
+
+    Detektornya saja tak cukup untuk satu baris: ambangnya (frasa >= 2 kata diulang
+    6x) meloloskan satu kata yang diulang 7x, yang nyata terjadi di rekaman uji."""
+    if LoopDetector().feed(text):
+        return True
+    words = [_normalize(w) for w in text.split()]
+    words = [w for w in words if w]
+    return any(_repeat_run(words, i, 1, 1)[1] >= SAMPLE_WORD_REPEAT
+               for i in range(len(words)))
+
+
 def _sample_candidates(data: dict, label: str) -> list[dict]:
     entries = data["entries"]
-    other_turns = [t for t in data.get("turns") or [] if t["speaker"] != label]
+    other_turns = [turn for turn in data.get("turns") or []
+                   if turn["speaker"] != label]
     found = []
     for i, e in enumerate(entries):
         if e["type"] != "line" or e["speaker"] != label:
@@ -184,40 +254,56 @@ def _sample_candidates(data: dict, label: str) -> list[dict]:
         neighbours = entries[max(0, i - 1):i] + entries[i + 1:i + 2]
         if any(n["type"] == "note" for n in neighbours):
             continue
-        if any(min(e["end"], t["end"]) > max(e["start"], t["start"])
-               for t in other_turns):
+        if any(min(e["end"], turn["end"]) > max(e["start"], turn["start"])
+               for turn in other_turns):
+            continue
+        if is_repetitive(e["text"]):
             continue
         found.append(e)
     return found
 
 
+def _length(entry: dict) -> float:
+    return entry["end"] - entry["start"]
+
+
+def _to_sample(entry: dict, mixed: bool = False) -> Sample:
+    return Sample(start=entry["start"],
+                  end=min(entry["end"], entry["start"] + SAMPLE_CLIP_S),
+                  quote=snippet(entry["text"]), mixed=mixed)
+
+
 def pick_samples(data: dict, label: str) -> list[Sample]:
     """Maksimal 3 sampel: yang terpanjang dari tiap sepertiga rekaman; sepertiga
-    yang kosong diisi kandidat terpanjang yang tersisa. Terurut waktu."""
+    yang kosong diisi kandidat terpanjang yang tersisa. Terurut waktu.
+
+    Tanpa kandidat bersih: satu sampel cadangan (baris terpanjang label itu),
+    ditandai `mixed`. Daftar kosong hanya bila label tak punya baris sama sekali."""
     candidates = _sample_candidates(data, label)
     if not candidates:
-        return []
+        own = [e for e in _line_entries(data) if e["speaker"] == label]
+        if not own:
+            return []
+        # Loop baru dipakai bila memang tak ada baris lain.
+        usable = [e for e in own if not is_repetitive(e["text"])] or own
+        return [_to_sample(max(usable, key=_length), mixed=True)]
+
     duration = data.get("duration_s") or max(e["end"] for e in _line_entries(data))
     third = duration / 3.0
-
-    def length(e):
-        return e["end"] - e["start"]
 
     chosen = []
     for k in range(3):
         inside = [e for e in candidates
                   if (min(2, int(e["start"] // third)) if third > 0 else 0) == k]
         if inside:
-            chosen.append(max(inside, key=length))
-    for e in sorted(candidates, key=length, reverse=True):
+            chosen.append(max(inside, key=_length))
+    for e in sorted(candidates, key=_length, reverse=True):
         if len(chosen) >= SAMPLE_MAX_COUNT:
             break
         if e not in chosen:
             chosen.append(e)
 
-    return [Sample(start=e["start"], end=min(e["end"], e["start"] + SAMPLE_CLIP_S),
-                   quote=snippet(e["text"]))
-            for e in sorted(chosen, key=lambda e: e["start"])]
+    return [_to_sample(e) for e in sorted(chosen, key=lambda e: e["start"])]
 
 
 # --- Baca & simpan sidecar ------------------------------------------------------
@@ -225,10 +311,10 @@ def pick_samples(data: dict, label: str) -> list[Sample]:
 def load_sidecar(path) -> dict:
     data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     if not isinstance(data, dict) or data.get("format_version") != 1:
-        raise ValueError("Format sidecar tidak dikenal (bukan format_version 1).")
+        raise ValueError(t("sidecar.bad_version"))
     if not isinstance(data.get("entries"), list) or \
             not isinstance(data.get("speakers"), dict):
-        raise ValueError("Sidecar tidak lengkap (entries/speakers hilang).")
+        raise ValueError(t("sidecar.incomplete"))
     return data
 
 

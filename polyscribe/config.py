@@ -45,6 +45,10 @@ ASR_PUNCTUATION_PROMPTS = {
 
 @dataclass
 class Config:
+    # Bahasa antarmuka ("id" | "en"). Ikut dikirim ke proses pekerja supaya pesan
+    # progres & label .md senada dengan GUI. Tak memengaruhi bahasa transkripsi.
+    ui_language: str = "id"
+
     # --- pemilihan hardware / backend ---
     build_profile: str = "amd"        # ditimpa oleh profile.json bawaan build
     allow_vulkan: bool = True         # matikan untuk memaksa CPU di AMD

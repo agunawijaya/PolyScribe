@@ -12,6 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from polyscribe import i18n
 from polyscribe import speakers as spk
 from polyscribe.merge import MergedLine
 from polyscribe.formatting import (
@@ -138,6 +139,103 @@ def test_merge_then_split_is_byte_identical():
         assert _snapshot(w) == before
 
 
+def _split_all(writer):
+    mapping = spk.load_sidecar(writer.sidecar_path)["speakers"]
+    group = spk.merged_groups(mapping)[0]
+    spk.save_speakers(writer.sidecar_path, spk.split_group(mapping, group))
+
+
+def _full_snapshot(writer):
+    return _snapshot(writer), spk.load_sidecar(writer.sidecar_path)["speakers"]
+
+
+def test_split_two_labels_named_at_once_is_byte_identical():
+    with tempfile.TemporaryDirectory() as d:
+        w = _run(d)
+        before = _full_snapshot(w)
+        data = _rename(w, s00="Budi", s02="Budi")
+        assert data["speakers"]["SPEAKER_00"]["name_before_merge"] is None
+        assert data["speakers"]["SPEAKER_02"]["name_before_merge"] is None
+        _split_all(w)
+        assert _full_snapshot(w) == before
+
+
+def test_split_after_renaming_ali_to_budi_is_byte_identical():
+    with tempfile.TemporaryDirectory() as d:
+        w = _run(d)
+        _rename(w, s00="Budi", s02="Ali")
+        before = _full_snapshot(w)
+        data = _rename(w, s02="Budi")
+        assert data["speakers"]["SPEAKER_02"]["name_before_merge"] == "Ali"
+        _split_all(w)
+        assert _full_snapshot(w) == before
+
+
+def test_split_still_works_after_later_unrelated_saves():
+    with tempfile.TemporaryDirectory() as d:
+        w = _run(d)
+        _rename(w, s00="Budi", s02="Ali")
+        _rename(w, s02="Budi")
+        _rename(w, s01="Aisyah")                       # Urungkan tak lagi cukup
+        _split_all(w)
+        assert spk.load_sidecar(w.sidecar_path)["speakers"] == {
+            "SPEAKER_00": {"name": "Budi"}, "SPEAKER_01": {"name": "Aisyah"},
+            "SPEAKER_02": {"name": "Ali"}}
+
+
+def _blank(count):
+    return {f"SPEAKER_{i:02d}": {"name": None} for i in range(count)}
+
+
+def test_growing_or_renaming_a_group_keeps_original_names():
+    two = spk.apply_names(_blank(3), {"SPEAKER_00": "Budi", "SPEAKER_01": "Budi"})
+    three = spk.apply_names(two, {"SPEAKER_02": "Budi"})
+    renamed = spk.apply_names(three, {k: "Budiman" for k in three})
+    for mapping in (three, renamed):
+        split = spk.split_group(mapping, list(mapping))
+        assert split == _blank(3), split
+
+
+def test_leaving_a_group_drops_the_record():
+    merged = spk.apply_names(_blank(2), {"SPEAKER_00": "Budi", "SPEAKER_01": "Budi"})
+    apart = spk.apply_names(merged, {"SPEAKER_01": "Ali"})
+    assert apart == {"SPEAKER_00": {"name": "Budi"}, "SPEAKER_01": {"name": "Ali"}}
+
+
+def test_saving_without_changes_adds_no_fields():
+    named = spk.apply_names(_blank(2), {"SPEAKER_00": "Budi"})
+    assert spk.apply_names(named, {"SPEAKER_00": "Budi", "SPEAKER_01": ""}) == named
+
+
+def test_moving_to_another_group_records_the_name_just_before():
+    start = spk.apply_names(_blank(4), {"SPEAKER_00": "A", "SPEAKER_01": "A",
+                                        "SPEAKER_02": "B", "SPEAKER_03": "B"})
+    moved = spk.apply_names(start, {"SPEAKER_01": "B"})
+    assert moved["SPEAKER_01"]["name_before_merge"] == "A"
+    split = spk.split_group(moved, ["SPEAKER_01", "SPEAKER_02", "SPEAKER_03"])
+    assert split["SPEAKER_01"]["name"] == "A"
+    assert split["SPEAKER_02"]["name"] is None and split["SPEAKER_03"]["name"] is None
+
+
+def test_split_that_collides_with_someone_else_is_reported():
+    """Nama pulihan sama dengan orang lain -> dialog harus minta konfirmasi."""
+    named = spk.apply_names(_blank(3), {"SPEAKER_01": "Ali"})
+    merged = spk.apply_names(named, {"SPEAKER_00": "Budi", "SPEAKER_01": "Budi"})
+    other = spk.apply_names(merged, {"SPEAKER_02": "Ali"})
+    split = spk.split_group(other, ["SPEAKER_00", "SPEAKER_01"])
+    assert spk.new_merges(other, split) == [["SPEAKER_01", "SPEAKER_02"]]
+    # Gabungan baru itu pun tercatat: memisahkannya memulihkan keadaan sebelumnya.
+    assert spk.split_group(split, ["SPEAKER_01", "SPEAKER_02"]) == {
+        "SPEAKER_00": {"name": None}, "SPEAKER_01": {"name": "Budi"},
+        "SPEAKER_02": {"name": "Ali"}}
+
+
+def test_split_without_records_still_separates():
+    old = {"SPEAKER_00": {"name": "Budi"}, "SPEAKER_02": {"name": "Budi"}}
+    split = spk.split_group(old, ["SPEAKER_00", "SPEAKER_02"])
+    assert split == {"SPEAKER_00": {"name": "Budi"}, "SPEAKER_02": {"name": None}}
+
+
 def test_undo_restores_previous_mapping_byte_identical():
     with tempfile.TemporaryDirectory() as d:
         w = _run(d)
@@ -226,6 +324,113 @@ def test_pick_samples_skips_overlap_notes_and_short():
     assert [s.start for s in got] == [0, 40]
 
 
+# Potongan baris nyata dari run uji D1 (screenshot 03): satu kata 7x berturut.
+LOOP = ("يمكنك دفع الفواتير وكل المستحقات " + "المتحركة " * 7 +
+        "مرة واحدة بخاصية ادفع الكل")
+
+
+def test_looping_text_is_recognised():
+    assert spk.is_repetitive(LOOP)
+    assert spk.is_repetitive("نعم نعم نعم نعم")            # ambang: 4
+    assert spk.is_repetitive("Thank you. " * 6)            # tertangkap loopguard
+    assert spk.is_repetitive("okay, Okay. OKAY okay")      # tanda baca & kapital
+    assert not spk.is_repetitive("نعم نعم نعم")
+    assert not spk.is_repetitive("Yes yes yes, that is very very good.")
+    assert not spk.is_repetitive(ARABIC)
+
+
+def test_looping_line_is_not_offered_as_sample():
+    data = _sample_data([_line(0, 20, text=LOOP), _line(30, 35), _line(60, 66)])
+    got = spk.pick_samples(data, "SPEAKER_00")
+    assert [s.start for s in got] == [30, 60]
+    assert not any(s.mixed for s in got)
+
+
+def test_fallback_takes_longest_line_even_if_overlapping():
+    entries = [_line(0, 5), _line(10, 40), _line(50, 51)]
+    turns = [{"start": 0.0, "end": 90.0, "speaker": "SPEAKER_01"}]
+    got = spk.pick_samples(_sample_data(entries, turns), "SPEAKER_00")
+    assert [(s.start, s.end, s.mixed) for s in got] == [(10, 18, True)]
+
+
+def test_fallback_prefers_non_looping_line_but_never_returns_nothing():
+    data = _sample_data([_line(0, 30, text=LOOP), _line(40, 41, text="halo")])
+    got = spk.pick_samples(data, "SPEAKER_00")
+    assert [(s.start, s.mixed) for s in got] == [(40, True)]
+    only_loop = _sample_data([_line(0, 30, text=LOOP)])
+    assert [s.mixed for s in spk.pick_samples(only_loop, "SPEAKER_00")] == [True]
+
+
+def test_label_without_lines_has_no_sample():
+    data = _sample_data([_line(0, 5)])
+    assert spk.pick_samples(data, "SPEAKER_05") == []
+
+
+def test_display_quote_adds_rlm_at_end_only_for_arabic_first_text():
+    assert spk.display_quote(ARABIC) == ARABIC + "‏"
+    assert spk.display_quote("2026: " + ARABIC) == "2026: " + ARABIC + "‏"
+    assert spk.display_quote("Dubai Now " + ARABIC) == "Dubai Now " + ARABIC
+    assert spk.display_quote("2026 … !") == "2026 … !"
+    long = spk.snippet(" ".join([ARABIC] * 6))
+    assert spk.display_quote(long) == long + "‏"      # berakhir "…" + RLM
+    assert not spk.display_quote(ARABIC).startswith("‏")
+
+
+def test_md_escape_rules_from_contract():
+    from polyscribe.formatting import _escape_md
+    cases = {"1. satu": "1\. satu", "12) dua": "12\) dua", "3.5 juta": "3.5 juta",
+             "- butir": "\- butir", "2026": "2026", "# judul": "\# judul",
+             "> kutip": "\> kutip", "| pipa": "\| pipa", "1.": "1\.",
+             "biasa - # 1. satu": "biasa - # 1. satu", ARABIC: ARABIC}
+    for raw, want in cases.items():
+        assert _escape_md(raw) == want, (raw, _escape_md(raw), want)
+
+
+def test_md_escapes_block_syntax_only_at_line_start():
+    starts = ["# judul", "- butir", "* bintang", "+ plus", "> kutip", "| pipa",
+              "1. satu", "12) dua", "1.", "3.5 juta"]
+    plain = ["biasa # - * > |", "2026 adalah tahunnya", ARABIC, "(1) buka"]
+    entries = [_line(i, i + 1, text=text) for i, text in enumerate(starts + plain)]
+    md = render_md_from_sidecar({
+        "audio_file": "r.m4a", "created_at": "2026-12-01T10:00:00+04:00",
+        "duration_s": 20.0, "speakers": {"SPEAKER_00": {"name": None}},
+        "entries": entries + [{"type": "note", "text": "- catatan mesin"}]})
+    paragraphs = md.rstrip("\n").split("\n\n")
+    for text in starts:
+        escaped = {"1. satu": r"1\. satu", "12) dua": r"12\) dua", "1.": r"1\.",
+                   "3.5 juta": "3.5 juta"}.get(text, "\\" + text)
+        assert escaped in paragraphs, text
+    for text in plain:
+        assert text in paragraphs, text
+    assert "> ⚠️ - catatan mesin" in paragraphs             # note tak diubah
+
+
+def test_md_every_header_and_entry_is_its_own_paragraph():
+    with tempfile.TemporaryDirectory() as d:
+        w = _run(d)
+        md = w.md_path.read_text(encoding="utf-8")
+        body = md.split("---\n\n", 2)[-1].rstrip("\n")
+        assert all("\n" not in block for block in body.split("\n\n"))
+
+
+def test_md_labels_follow_ui_language_txt_does_not():
+    with tempfile.TemporaryDirectory() as d:
+        w = _run(d)
+        txt = w.path.read_bytes()
+        try:
+            i18n.set_language("en")
+            spk.save_speakers(w.sidecar_path,
+                              spk.load_sidecar(w.sidecar_path)["speakers"])
+            md = w.md_path.read_text(encoding="utf-8")
+        finally:
+            i18n.set_language("id")
+        assert "**Date:** " in md and "**Duration:** " in md
+        assert "**Speakers:** 3" in md and "| | Speakers | Speaking time |" in md
+        assert " sec (" in md and " dtk" not in md
+        assert NOTE in md and ARABIC in md
+        assert w.path.read_bytes() == txt
+
+
 def test_snippet_cuts_at_word_boundary_keeps_arabic_order():
     long = " ".join([ARABIC] * 6)
     cut = spk.snippet(long)
@@ -253,11 +458,11 @@ def test_md_structure_grouping_and_note_breaks_group():
             "| 🔵 | **SPEAKER_00** | 12 dtk (50%) |\n"
             "| 🟢 | **SPEAKER_01** | 12 dtk (50%) |\n\n"
             "---\n\n"
-            "🔵 **SPEAKER_00** · `00:00:05`\nsatu\n\n"
+            "🔵 **SPEAKER_00** · `00:00:05`\n\nsatu\n\n"
             "dua\n\n"
             f"> ⚠️ {NOTE}\n\n"
-            "🔵 **SPEAKER_00** · `00:00:41`\ntiga\n\n"
-            f"🟢 **SPEAKER_01** · `00:00:45`\n{ARABIC}\n")
+            "🔵 **SPEAKER_00** · `00:00:41`\n\ntiga\n\n"
+            f"🟢 **SPEAKER_01** · `00:00:45`\n\n{ARABIC}\n")
 
 
 def test_md_merged_person_color_percent_and_minutes():
@@ -273,14 +478,31 @@ def test_md_merged_person_color_percent_and_minutes():
     assert "**Pembicara:** 3" in md
     assert "| 🟢 | **Budi** | 15 mnt (45%) |" in md     # warna label terkecilnya
     assert "| 🟠 | **SPEAKER_02** | 8 mnt (25%) |" in md
+    # Tabel diurutkan menurut durasi bicara terbesar, bukan nomor label.
+    rows = [line for line in md.splitlines() if line.startswith(("| 🔵", "| 🟢", "| 🟠"))]
+    assert [r.split("**")[1] for r in rows] == ["Budi", "SPEAKER_00", "SPEAKER_02"]
     # SPEAKER_01 & SPEAKER_03 berurutan milik satu orang -> satu header saja.
     assert md.count("🟢 **Budi** · ") == 1
 
 
-def test_palette_repeats_after_eight():
-    mapping = {f"SPEAKER_{i:02d}": {"name": None} for i in range(10)}
+def test_color_is_raw_label_number():
+    mapping = {f"SPEAKER_{i:02d}": {"name": None} for i in (0, 3, 7, 8, 9)}
+    mapping["SPEAKER_??"] = {"name": None}
     colors = spk.color_indexes(mapping)
-    assert colors["SPEAKER_07"] == 7 and colors["SPEAKER_08"] == 0
+    assert colors == {"SPEAKER_00": 0, "SPEAKER_03": 3, "SPEAKER_07": 7,
+                      "SPEAKER_08": 0, "SPEAKER_09": 1, "SPEAKER_??": 7}
+    assert spk.PALETTE[7][0] == "⚫"
+
+
+def test_colors_of_others_stay_put_through_merge_and_split():
+    start = {f"SPEAKER_{i:02d}": {"name": None} for i in range(4)}
+    before = spk.color_indexes(start)
+    merged = spk.apply_names(start, {"SPEAKER_01": "Budi", "SPEAKER_02": "Budi"})
+    colors = spk.color_indexes(merged)
+    assert colors["SPEAKER_02"] == before["SPEAKER_01"]    # warna label terkecil
+    assert colors["SPEAKER_03"] == before["SPEAKER_03"]    # dulu bergeser
+    split = spk.split_group(merged, ["SPEAKER_01", "SPEAKER_02"])
+    assert spk.color_indexes(split) == before
 
 
 def test_md_transcript_text_matches_txt():
@@ -377,6 +599,21 @@ def test_pipeline_stop_writes_cancelled_sidecar():
             before = Path(res.txt_path).read_bytes()
             spk.save_speakers(res.sidecar_path, data["speakers"])
             assert Path(res.txt_path).read_bytes() == before
+
+            # Titik masuk proses pekerja: bahasa UI datang lewat config.
+            import queue
+            stop.clear()
+            events = queue.Queue()
+            try:
+                pipeline.run_pipeline_to_queue(
+                    audio_path, Config(ui_language="en"), events, stop)
+            finally:
+                i18n.set_language("id")
+            items = list(events.queue)
+            assert items[-1][0] == "done", items[-1]
+            assert "decoding audio" in [e.message for k, e in items if k == "progress"]
+            md = Path(res.txt_path).with_suffix(".md").read_text(encoding="utf-8")
+            assert "**Speakers:**" in md
     finally:
         for key, value in originals.items():
             setattr(pipeline, key, value)

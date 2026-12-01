@@ -24,72 +24,37 @@ import queue
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from . import keystore, speakers
+from . import i18n, keystore, speakers
 from .asr.cloud import list_providers, get_provider_info
 from .config import Config
 from .diarization import pyannote_availability
-from .formatting import (format_span, format_timestamp, md_path_for,
-                         output_path_for, sidecar_path_for)
+from .formatting import (format_timestamp, md_path_for, output_path_for,
+                         sidecar_path_for)
+from .i18n import format_span, t
 from .pipeline import run_pipeline_to_queue, log_cancel_event
 from .progress import ProgressEvent
 from .speaker_dialog import SpeakerDialog
 
 
-# Label mode pelabelan pembicara (brief 37) -> config.diarizer_choice.
-MODE_ACCURATE = "Akurat — pisah pertukaran cepat (lebih lambat)"
-MODE_FAST = "Cepat — lebih cepat (pertukaran cepat bisa terlebur)"
-MODE_TO_CHOICE = {MODE_ACCURATE: "pyannote", MODE_FAST: "sherpa"}
+# Mode pelabelan pembicara (brief 37) = nilai config.diarizer_choice -> kunci teks.
+MODE_TEXT_KEY = {"pyannote": "mode.accurate", "sherpa": "mode.fast"}
 
-# Label bahasa dropdown -> kode bahasa Whisper (brief 47). PENTING: ini peta EKSPLISIT,
-# bukan logika biner "auto atau en". Kalau pakai biner, memilih "Bahasa Indonesia"
-# akan diam-diam jatuh ke "en" (bug "pilihan jatuh ke default salah"). Setiap label di
-# dropdown WAJIB punya entri di sini supaya fallback "en" di _build_config tak pernah
-# kepakai. Urutan sesuai dropdown. Hanya Inggris/Indonesia yang di-lock; Arab sengaja
-# TIDAK ada — Arab selalu sempilan & ditangani lewat Auto (keputusan user).
-LANG_LABEL_TO_CODE = {
-    "Inggris": "en",
-    "Bahasa Indonesia": "id",
-    "Auto (multibahasa)": "auto",
-}
-# Petunjuk kecil di bawah dropdown bahasa (brief 47 #3): kapan lock bahasa vs Auto.
-LANG_HINT = ("Pilih satu bahasa hanya bila rekaman MURNI bahasa itu dari awal sampai "
-             "akhir. Untuk rekaman campur (termasuk yang ada sempilan bahasa lain) — "
-             "pakai Auto.")
-# Keterangan kecil di bawah dropdown, termasuk peringatan waktu yang jujur.
-MODE_HINT = {
-    MODE_ACCURATE: "Akurat (pyannote): paling tepat memisahkan pembicara yang saling "
-                   "menyela. Lebih lambat — untuk rekaman ~1 jam perkirakan ~1 jam "
-                   "pemrosesan.",
-    MODE_FAST: "Cepat (sherpa): jauh lebih cepat; pertukaran cepat kadang terlebur "
-               "jadi satu pembicara.",
-}
-
-LEGACY_HINT = "Transkrip lama — proses ulang untuk mengenali pembicara"
-
-# Backend ASR — offline default (batasan keras CLAUDE.md).
-BACKEND_OFFLINE = "Offline (bawaan — Whisper large-v3, tanpa internet)"
-BACKEND_CLOUD = "Cloud (butuh API key & internet — kualitas lebih tinggi)"
+# Kode bahasa Whisper di dropdown, sesuai urutan tampil (brief 47). Hanya
+# Inggris/Indonesia yang di-lock; Arab sengaja TIDAK ada — Arab selalu sempilan &
+# ditangani lewat Auto (keputusan user).
+ASR_LANG_CODES = ["en", "id", "auto"]
 
 
-# Nama tahap pipeline -> teks ramah untuk label status.
-STAGE_LABEL = {
-    "load": "Memuat model",
-    # "diarize_prep" = fase BISU sebelum backend mulai melapor progres nyata:
-    # sherpa jalan pass segmentasi (~140 dtk untuk file 1 jam) tanpa callback;
-    # pyannote menjalankan seluruh pipeline tanpa meneruskan progres. Tanpa
-    # penanda terpisah, GUI menampilkan "diarize 0%" diam & user membacanya
-    # sebagai freeze — akar keluhan "Memuat model lama sekali" (2026-08).
-    "diarize_prep": "Menyiapkan analisis pembicara — bisa beberapa menit di file "
-                    "panjang. Jangan tutup jendela",
-    # File panjang: diarization bisa beberapa menit. Beri tahu user JANGAN tutup
-    # jendela (FINDING-2) — sekarang UI tak lagi beku karena diarization jalan di
-    # proses terpisah, tapi label yang jujur mencegah panik/force-quit.
-    "diarize": "Menganalisis pembicara — bisa beberapa menit di file panjang. "
-               "Jangan tutup jendela",
-    "transcribe": "Mentranskripsi",
-    "merge": "Merapikan",
-    "done": "Selesai",
-}
+def lang_label_to_code() -> dict:
+    """Label dropdown (sesuai bahasa UI aktif) -> kode Whisper. PENTING: peta
+    EKSPLISIT, bukan logika biner "auto atau en" — dengan biner, memilih Indonesia
+    diam-diam jatuh ke "en" (brief 47)."""
+    return {t(f"asr_lang.{code}"): code for code in ASR_LANG_CODES}
+
+
+# Peta dalam bahasa bawaan (dipakai tes brief 47).
+LANG_LABEL_TO_CODE = lang_label_to_code()
+
 
 # Tahap yang tak punya granularitas per-detik -> bar berdenyut (indeterminate).
 # 'diarize' TIDAK di sini: sherpa mengirim fraction (num_done/num_total), jadi kita
@@ -103,7 +68,7 @@ DETERMINATE_STAGES = ("diarize", "transcribe")
 class PolyScribeApp:
     def __init__(self, root: tk.Tk):
         self.root = root
-        root.title("PolyScribe — Transkripsi Rapat")
+        root.title(t("app.title"))
         # 720 = muat combobox provider terpanjang (60 char × ~7.5 px avg + padding).
         # 600 = muat tab Keys 7 baris tanpa scroll berlebihan.
         root.minsize(720, 600)
@@ -122,17 +87,44 @@ class PolyScribeApp:
 
     # --- Susunan widget -----------------------------------------------------
     def _build_ui(self):
+        # Pilihan bahasa UI di atas tab. Labelnya dwibahasa supaya selalu ketemu.
+        top = ttk.Frame(self.root)
+        top.pack(fill="x", padx=8, pady=(6, 0))
+        self.ui_lang_combo = ttk.Combobox(
+            top, state="readonly", width=18,
+            values=list(i18n.LANGUAGE_NAMES.values()))
+        self.ui_lang_combo.set(i18n.LANGUAGE_NAMES[i18n.get_language()])
+        self.ui_lang_combo.pack(side="right")
+        ttk.Label(top, text="Bahasa / Language:").pack(side="right", padx=(0, 6))
+        self.ui_lang_combo.bind("<<ComboboxSelected>>",
+                                lambda _e: self.on_ui_language())
+
         # Notebook 2 tab: transkripsi (alur utama) + backend & keys (setup).
         self.notebook = ttk.Notebook(self.root)
         self.notebook.pack(fill="both", expand=True, padx=8, pady=8)
 
         self.tab_run = ttk.Frame(self.notebook)
         self.tab_keys = ttk.Frame(self.notebook)
-        self.notebook.add(self.tab_run, text="Transkripsi")
-        self.notebook.add(self.tab_keys, text="Backend & API Keys")
+        self.notebook.add(self.tab_run, text=t("tab.run"))
+        self.notebook.add(self.tab_keys, text=t("tab.keys"))
 
         self._build_run_tab(self.tab_run)
         self._build_keys_tab(self.tab_keys)
+
+    def on_ui_language(self):
+        """Simpan pilihan; berlaku saat aplikasi dibuka lagi (widget tak dibangun
+        ulang di tempat)."""
+        chosen = next(code for code, name in i18n.LANGUAGE_NAMES.items()
+                      if name == self.ui_lang_combo.get())
+        try:
+            i18n.save_language(chosen)
+        except OSError as e:
+            messagebox.showerror(t("uilang.save_failed"), str(e))
+            return
+        if chosen != i18n.get_language():
+            # Pesannya dalam bahasa yang baru dipilih.
+            messagebox.showinfo(i18n.translate(chosen, "uilang.restart_title"),
+                                i18n.translate(chosen, "uilang.restart_body"))
 
     def _build_run_tab(self, parent):
         pad = {"padx": 10, "pady": 6}
@@ -144,10 +136,10 @@ class PolyScribeApp:
         file_row = ttk.Frame(main)
         file_row.grid(row=0, column=0, sticky="ew", **pad)
         file_row.columnconfigure(0, weight=1)
-        self.file_label = ttk.Label(file_row, text="Belum ada file dipilih",
+        self.file_label = ttk.Label(file_row, text=t("run.no_file"),
                                     relief="groove", anchor="w", padding=6)
         self.file_label.grid(row=0, column=0, sticky="ew")
-        self.pick_btn = ttk.Button(file_row, text="Pilih file…",
+        self.pick_btn = ttk.Button(file_row, text=t("run.pick"),
                                    command=self.on_pick)
         self.pick_btn.grid(row=0, column=1, padx=(8, 0))
 
@@ -155,12 +147,16 @@ class PolyScribeApp:
         # provider di baris berikutnya.
         backend_row = ttk.Frame(main)
         backend_row.grid(row=1, column=0, sticky="ew", **pad)
-        ttk.Label(backend_row, text="Backend ASR:").grid(row=0, column=0, padx=(0, 4))
-        self.backend_var = tk.StringVar(value=BACKEND_OFFLINE)
-        # width=58 muat BACKEND_CLOUD (53 char) + margin combobox.
+        ttk.Label(backend_row, text=t("run.backend_label")).grid(
+            row=0, column=0, padx=(0, 4))
+        # Offline default (batasan keras CLAUDE.md).
+        self.backend_offline = t("run.backend_offline")
+        self.backend_cloud = t("run.backend_cloud")
+        self.backend_var = tk.StringVar(value=self.backend_offline)
+        # width=58 muat label cloud (~60 char) + margin combobox.
         self.backend_combo = ttk.Combobox(
             backend_row, textvariable=self.backend_var, state="readonly", width=58,
-            values=[BACKEND_OFFLINE, BACKEND_CLOUD])
+            values=[self.backend_offline, self.backend_cloud])
         self.backend_combo.grid(row=0, column=1, sticky="w")
         self.backend_combo.bind("<<ComboboxSelected>>",
                                 lambda _e: self._on_backend_changed())
@@ -168,7 +164,8 @@ class PolyScribeApp:
         # Baris cloud provider — tersembunyi bila Offline.
         self.cloud_row = ttk.Frame(main)
         self.cloud_row.grid(row=2, column=0, sticky="ew", **pad)
-        ttk.Label(self.cloud_row, text="Provider cloud:").grid(row=0, column=0, padx=(0, 4))
+        ttk.Label(self.cloud_row, text=t("run.provider_label")).grid(
+            row=0, column=0, padx=(0, 4))
         self.cloud_var = tk.StringVar()
         self._cloud_display_to_key = {p.display_name: p.key for p in list_providers()}
         # Provider terpanjang: "Google Cloud Speech chirp_2 (BEDA dari Google Web
@@ -189,17 +186,20 @@ class PolyScribeApp:
         opt_row.grid(row=4, column=0, sticky="ew", **pad)
         self.gpu_var = tk.BooleanVar(value=True)
         self.gpu_check = ttk.Checkbutton(
-            opt_row, text="Gunakan akselerasi GPU", variable=self.gpu_var)
+            opt_row, text=t("run.gpu"), variable=self.gpu_var)
         self.gpu_check.grid(row=0, column=0, sticky="w")
 
-        ttk.Label(opt_row, text="Bahasa:").grid(row=0, column=1, padx=(16, 4))
-        self.lang_var = tk.StringVar(value="Inggris")   # default tetap Inggris (PM #2)
+        ttk.Label(opt_row, text=t("run.lang_label")).grid(
+            row=0, column=1, padx=(16, 4))
+        self.lang_codes = lang_label_to_code()
+        # Default tetap Inggris (PM #2).
+        self.lang_var = tk.StringVar(value=t("asr_lang.en"))
         self.lang_combo = ttk.Combobox(
             opt_row, textvariable=self.lang_var, state="readonly", width=22,
-            values=list(LANG_LABEL_TO_CODE.keys()))
+            values=list(self.lang_codes))
         self.lang_combo.grid(row=0, column=2, sticky="w")
         # Petunjuk UX (brief 47 #3): lock bahasa hanya untuk rekaman murni; campur -> Auto.
-        ttk.Label(opt_row, text=LANG_HINT, foreground="gray40", wraplength=520
+        ttk.Label(opt_row, text=t("run.lang_hint"), foreground="gray40", wraplength=520
                   ).grid(row=1, column=0, columnspan=3, sticky="w", pady=(4, 0))
 
         # Baris mode pelabelan pembicara (brief 37): Akurat (pyannote) vs Cepat (sherpa).
@@ -207,15 +207,16 @@ class PolyScribeApp:
         # & kecepatan. User memilih per rekaman.
         mode_row = ttk.Frame(main)
         mode_row.grid(row=5, column=0, sticky="ew", **pad)
-        ttk.Label(mode_row, text="Mode pembicara:").grid(row=0, column=0, padx=(0, 4))
-        self.mode_var = tk.StringVar(value=MODE_ACCURATE)
-        # Width harus muat label terpanjang. MODE_FAST = 52 char, MODE_ACCURATE
-        # = 46 char. Bug 2026-09-21: width=34 memotong keduanya di combobox +
+        ttk.Label(mode_row, text=t("run.mode_label")).grid(
+            row=0, column=0, padx=(0, 4))
+        self.mode_labels = {choice: t(key) for choice, key in MODE_TEXT_KEY.items()}
+        self.mode_var = tk.StringVar(value=self.mode_labels["pyannote"])
+        # Width harus muat label terpanjang (52 char). Bug 2026-09-21: width=34 memotong keduanya di combobox +
         # dropdown -> user hanya lihat "Akurat — pisah pertukaran..." tanpa
         # petunjuk "(lebih lambat)". Ttk Combobox tak auto-fit; harus eksplisit.
         self.mode_combo = ttk.Combobox(
             mode_row, textvariable=self.mode_var, state="readonly", width=54,
-            values=[MODE_ACCURATE, MODE_FAST])
+            values=list(self.mode_labels.values()))
         self.mode_combo.grid(row=0, column=1, sticky="w")
         self.mode_combo.bind("<<ComboboxSelected>>", lambda _e: self._update_mode_hint())
         # Catatan kecil di bawah dropdown: keterangan mode + peringatan waktu jujur.
@@ -227,16 +228,16 @@ class PolyScribeApp:
         # Baris tombol Mulai / Stop.
         btn_row = ttk.Frame(main)
         btn_row.grid(row=7, column=0, sticky="ew", **pad)
-        self.start_btn = ttk.Button(btn_row, text="Mulai", command=self.on_start)
+        self.start_btn = ttk.Button(btn_row, text=t("run.start"), command=self.on_start)
         self.start_btn.grid(row=0, column=0)
-        self.stop_btn = ttk.Button(btn_row, text="Stop", command=self.on_stop,
+        self.stop_btn = ttk.Button(btn_row, text=t("run.stop"), command=self.on_stop,
                                    state="disabled")
         self.stop_btn.grid(row=0, column=1, padx=(8, 0))
 
         # Progress bar + label tahap.
         self.bar = ttk.Progressbar(main, mode="determinate", maximum=100)
         self.bar.grid(row=8, column=0, sticky="ew", **pad)
-        self.stage_label = ttk.Label(main, text="Siap.", anchor="w")
+        self.stage_label = ttk.Label(main, text=t("run.ready"), anchor="w")
         self.stage_label.grid(row=9, column=0, sticky="ew", padx=10)
 
         # Area teks hidup (cuplikan terbaru saat transkripsi jalan).
@@ -260,13 +261,13 @@ class PolyScribeApp:
         self.result_label.grid(row=0, column=0, sticky="ew")
         buttons = ttk.Frame(self.result_row)
         buttons.grid(row=1, column=0, sticky="w", pady=(4, 0))
-        self.open_file_btn = ttk.Button(buttons, text="Buka file",
+        self.open_file_btn = ttk.Button(buttons, text=t("result.open_file"),
                                         command=self.on_open_file)
-        self.open_folder_btn = ttk.Button(buttons, text="Buka folder",
+        self.open_folder_btn = ttk.Button(buttons, text=t("result.open_folder"),
                                           command=self.on_open_folder)
-        self.open_md_btn = ttk.Button(buttons, text="Buka .md",
+        self.open_md_btn = ttk.Button(buttons, text=t("result.open_md"),
                                       command=self.on_open_md)
-        self.speakers_btn = ttk.Button(buttons, text="Kenali pembicara…",
+        self.speakers_btn = ttk.Button(buttons, text=t("result.speakers"),
                                        command=self.on_identify_speakers)
         # Alasan kenapa "Kenali pembicara" nonaktif (kosong bila aktif).
         self.speakers_hint = ttk.Label(self.result_row, text="", anchor="w",
@@ -296,20 +297,12 @@ class PolyScribeApp:
             import sys as _sys
             warn = _make_selectable(
                 main, foreground="red",
-                text=("Windows Credential Manager / library `keyring` belum "
-                      "tersedia. Pasang di VENV proyek (bukan Python sistem):\n\n"
-                      f'    "{_sys.executable}" -m pip install -r requirements-cloud.txt\n\n'
-                      "Setelah selesai, restart PolyScribe."))
+                text=t("keys.no_keyring", python=_sys.executable))
             warn.grid(row=0, column=0, sticky="ew", **pad)
             return
 
         # Info di atas — bisa di-copy (mis. user mau menyalin instruksi ke doc).
-        header = _make_selectable(
-            main, foreground="gray30",
-            text=("Simpan API key untuk backend cloud. Setelah disimpan, key "
-                  "TIDAK bisa dilihat lagi — hanya bisa Diganti atau Dihapus. "
-                  "Penyimpanan di-encrypt oleh Windows Credential Manager.\n"
-                  "Backend cloud opsional; jalur default PolyScribe tetap offline."))
+        header = _make_selectable(main, foreground="gray30", text=t("keys.header"))
         header.grid(row=0, column=0, sticky="ew", **pad)
 
         # Tabel provider — satu baris per provider, di-scroll kalau perlu.
@@ -360,7 +353,7 @@ class PolyScribeApp:
         frame.columnconfigure(4, weight=1)   # kolom terakhir menyerap sisa lebar
 
         # === baris 0: judul provider (full width) ===
-        price = f"±${info.price_hint_per_hour_usd:.2f}/jam" if info.price_hint_per_hour_usd > 0 else "gratis"
+        price = _price_hint(info)
         title = _make_selectable(
             frame,
             text=f"{info.display_name}\n"
@@ -383,36 +376,36 @@ class PolyScribeApp:
             self._key_status_widgets[info.key] = (status_var, status_entry)
 
             col = 1
-            btn_set = ttk.Button(frame, text="Set / Ganti",
+            btn_set = ttk.Button(frame, text=t("keys.set"),
                                  command=lambda k=info.key, dn=info.display_name:
                                      self._prompt_set_key(k, dn))
             btn_set.grid(row=1, column=col, padx=(0, 4), pady=(0, 4))
             col += 1
-            btn_del = ttk.Button(frame, text="Hapus",
+            btn_del = ttk.Button(frame, text=t("keys.delete"),
                                  command=lambda k=info.key: self._delete_key(k))
             btn_del.grid(row=1, column=col, padx=(0, 4), pady=(0, 4))
             col += 1
             # Provider spesial yg butuh field ekstra (region / project).
             if info.key == "azure_speech":
                 btn_region = ttk.Button(
-                    frame, text="Region…",
+                    frame, text=t("keys.region"),
                     command=lambda: self._prompt_set_key(
                         "azure_speech_region",
-                        "Azure region (mis. 'eastus')", is_secret=False))
+                        t("keys.region_title"), is_secret=False))
                 btn_region.grid(row=1, column=col, padx=(0, 4), pady=(0, 4))
                 col += 1
             elif info.key == "google_cloud":
                 btn_proj = ttk.Button(
-                    frame, text="Project ID…",
+                    frame, text=t("keys.project"),
                     command=lambda: self._prompt_set_key(
                         "google_cloud_project",
-                        "Google Cloud Project ID", is_secret=False))
+                        t("keys.project_title"), is_secret=False))
                 btn_proj.grid(row=1, column=col, padx=(0, 4), pady=(0, 4))
                 col += 1
         else:
             # Provider tanpa key — satu label ramah menyatakan siap dipakai.
             ttk.Label(frame,
-                      text="Siap dipakai — tak perlu API key",
+                      text=t("keys.no_key_needed"),
                       foreground="dark green"
                       ).grid(row=1, column=0, columnspan=5, sticky="w",
                              padx=(12, 6), pady=(0, 4))
@@ -432,7 +425,7 @@ class PolyScribeApp:
         Kalau user simpan, key masuk keystore & label tabel di-refresh.
         Penting: setelah simpan, dialog ditutup — TAK ADA cara membaca kembali."""
         dlg = tk.Toplevel(self.root)
-        dlg.title(f"Set: {display_name}")
+        dlg.title(t("keys.prompt_title", name=display_name))
         dlg.transient(self.root)
         dlg.grab_set()
         dlg.resizable(False, False)
@@ -440,9 +433,7 @@ class PolyScribeApp:
         frm = ttk.Frame(dlg, padding=16)
         frm.pack(fill="both", expand=True)
 
-        info_txt = ("Ketik key, lalu Simpan. Setelah tersimpan, isi TIDAK bisa "
-                    "dilihat kembali — hanya Diganti atau Dihapus.") if is_secret \
-                   else "Ketik nilainya, lalu Simpan."
+        info_txt = t("keys.prompt_secret" if is_secret else "keys.prompt_plain")
         ttk.Label(frm, text=info_txt, wraplength=380, justify="left",
                   foreground="gray30").pack(anchor="w", pady=(0, 8))
 
@@ -458,21 +449,22 @@ class PolyScribeApp:
         def _save():
             val = entry_var.get().strip()
             if not val:
-                messagebox.showwarning("Kosong", "Key tak boleh kosong.",
+                messagebox.showwarning(t("keys.empty_title"), t("keys.empty"),
                                        parent=dlg)
                 return
             try:
                 keystore.set_key(provider_key, val)
             except Exception as e:
-                messagebox.showerror("Gagal menyimpan", str(e), parent=dlg)
+                messagebox.showerror(t("keys.save_failed_title"), str(e),
+                                     parent=dlg)
                 return
             # Bersihkan variabel supaya tak nyangkut di memori GC nanti.
             entry_var.set("")
             dlg.destroy()
             self._refresh_key_statuses()
 
-        ttk.Button(btn_row, text="Simpan", command=_save).pack(side="right")
-        ttk.Button(btn_row, text="Batal",
+        ttk.Button(btn_row, text=t("keys.save"), command=_save).pack(side="right")
+        ttk.Button(btn_row, text=t("keys.cancel"),
                    command=dlg.destroy).pack(side="right", padx=(0, 8))
 
         dlg.bind("<Return>", lambda _e: _save())
@@ -480,8 +472,8 @@ class PolyScribeApp:
 
     def _delete_key(self, provider_key: str):
         if not messagebox.askyesno(
-                "Hapus key?",
-                f"Yakin hapus API key untuk '{provider_key}'?"):
+                t("keys.delete_title"),
+                t("keys.delete_body", provider=provider_key)):
             return
         keystore.delete_key(provider_key)
         # Untuk provider yg punya field ekstra (region/project), tinggalkan —
@@ -494,16 +486,16 @@ class PolyScribeApp:
         for provider_key, (var, entry) in self._key_status_widgets.items():
             st = keystore.status(provider_key)
             if st.has_key:
-                var.set(f"Tersimpan: {st.masked}")
+                var.set(t("keys.stored", masked=st.masked))
                 # Entry readonly foreground perlu di-set via state readonly-nya.
                 entry.configure(foreground="dark green")
             else:
-                var.set("Belum diset")
+                var.set(t("keys.unset"))
                 entry.configure(foreground="gray50")
 
     def _on_backend_changed(self):
         """Toggle visibility baris cloud."""
-        is_cloud = self.backend_var.get() == BACKEND_CLOUD
+        is_cloud = self.backend_var.get() == self.backend_cloud
         if is_cloud:
             self.cloud_row.grid()
             # Auto-pilih provider pertama kalau belum ada pilihan.
@@ -528,17 +520,14 @@ class PolyScribeApp:
             self.cloud_hint.config(text="")
             return
         parts = []
-        if info.price_hint_per_hour_usd > 0:
-            parts.append(f"±${info.price_hint_per_hour_usd:.2f}/jam")
-        else:
-            parts.append("gratis")
+        parts.append(_price_hint(info))
         parts.append(info.languages)
         # Batas ukuran/durasi (2026-09-21).
         parts.append(_limit_summary(info))
         if not info.has_timestamps:
-            parts.append("⚠ tanpa timestamp (akan diperkirakan linear)")
+            parts.append(t("cloud.no_timestamps"))
         if info.needs_key and not keystore.has_key(info.key):
-            parts.append("⚠ API key BELUM di-set — buka tab 'Backend & API Keys'")
+            parts.append(t("cloud.key_missing"))
         header = " · ".join(parts)
         self.cloud_hint.config(
             text=f"{header}\n{info.notes}\n> {info.recommendation}")
@@ -546,9 +535,9 @@ class PolyScribeApp:
     # --- Aksi tombol --------------------------------------------------------
     def on_pick(self):
         path = filedialog.askopenfilename(
-            title="Pilih file audio",
-            filetypes=[("Audio", "*.wav *.mp3 *.m4a *.flac *.ogg"),
-                       ("Semua file", "*.*")],
+            title=t("pick.title"),
+            filetypes=[(t("pick.audio"), "*.wav *.mp3 *.m4a *.flac *.ogg"),
+                       (t("pick.all"), "*.*")],
         )
         if path:
             self.audio_path = path
@@ -562,7 +551,7 @@ class PolyScribeApp:
         txt = output_path_for(self.audio_path)
         if txt.exists():
             self.result_path = str(txt)
-            self.result_label.config(text=f"Transkrip yang sudah ada: {txt}")
+            self.result_label.config(text=t("result.existing", path=txt))
             self._show_result_buttons()
         else:
             self.result_path = None
@@ -571,25 +560,23 @@ class PolyScribeApp:
 
     def on_start(self):
         if not self.audio_path:
-            messagebox.showwarning("Belum ada file",
-                                   "Pilih file audio dulu sebelum mulai.")
+            messagebox.showwarning(t("msg.no_file_title"), t("msg.no_file"))
             return
 
         # Validasi cloud config sebelum jalan — supaya user tak lihat error
         # baru muncul 30 detik setelah "Mulai" ditekan.
-        if self.backend_var.get() == BACKEND_CLOUD:
+        if self.backend_var.get() == self.backend_cloud:
             display = self.cloud_var.get()
             key = self._cloud_display_to_key.get(display)
             if not key:
-                messagebox.showwarning("Provider belum dipilih",
-                                       "Pilih provider cloud dulu.")
+                messagebox.showwarning(t("msg.no_provider_title"),
+                                       t("msg.no_provider"))
                 return
             info = get_provider_info(key)
             if info.needs_key and not keystore.has_key(key):
                 messagebox.showwarning(
-                    "API key belum diset",
-                    f"'{info.display_name}' butuh API key. Buka tab "
-                    "'Backend & API Keys' untuk memasangnya.")
+                    t("msg.no_key_title"),
+                    t("msg.no_key", provider=info.display_name))
                 return
             # Validasi ukuran/durasi terhadap batas provider (2026-09-21).
             # Gagal cepat sebelum decoder/pipeline mulai — kesalahan config
@@ -598,14 +585,13 @@ class PolyScribeApp:
             from .asr.cloud import validate_audio
             verdict = validate_audio(key, self.audio_path)
             if not verdict.ok:
-                messagebox.showerror("File tak sesuai batas provider",
-                                     verdict.error)
+                messagebox.showerror(t("msg.limit_title"), verdict.error)
                 return
             if verdict.warning:
                 # Peringatan boleh dilewati — user konfirmasi.
                 cont = messagebox.askyesno(
-                    "Peringatan",
-                    verdict.warning + "\n\nLanjutkan?",
+                    t("msg.warning_title"),
+                    t("msg.continue", warning=verdict.warning),
                     icon="warning")
                 if not cont:
                     return
@@ -630,9 +616,8 @@ class PolyScribeApp:
             if not ready:
                 cfg.diarizer_choice = "sherpa"
                 messagebox.showinfo(
-                    "Beralih ke mode Cepat",
-                    f"{reason}\n\nUntuk sekarang memakai mode Cepat (sherpa).")
-                self.stage_label.config(text="Model Akurat tak ada — memakai mode Cepat.")
+                    t("msg.fallback_title"), t("msg.fallback", reason=reason))
+                self.stage_label.config(text=t("status.fell_back"))
 
         # Antrean & event antar-PROSES (bukan thread). Proses anak menjalankan
         # pipeline penuh; GIL-nya sendiri -> diarization tak membekukan UI ini.
@@ -657,7 +642,7 @@ class PolyScribeApp:
         if self.cancel_event is not None:
             self.cancel_event.set()
         self.stop_btn.config(state="disabled")
-        self.stage_label.config(text="Menghentikan…")
+        self.stage_label.config(text=t("status.stopping"))
 
     def on_open_file(self):
         self._open_path(self.result_path)
@@ -681,7 +666,7 @@ class PolyScribeApp:
                 self.root, sidecar_path_for(self.result_path),
                 on_saved=self._show_result_buttons)
         except (OSError, ValueError, KeyError) as e:
-            messagebox.showerror("Tidak bisa membuka data pembicara", str(e))
+            messagebox.showerror(t("msg.speakers_failed_title"), str(e))
 
     def _close_speaker_dialog(self):
         if self.speaker_dialog is not None:
@@ -710,8 +695,7 @@ class PolyScribeApp:
         # native). Jangan menggantung selamanya — laporkan sebagai gagal.
         if (not finished and self.worker is not None
                 and not self.worker.is_alive() and self.queue.empty()):
-            self._on_error(RuntimeError(
-                "Proses pemrosesan berhenti tak terduga (kemungkinan crash native)."))
+            self._on_error(RuntimeError(t("msg.worker_died")))
             finished = True
 
         if finished:
@@ -722,7 +706,8 @@ class PolyScribeApp:
             self.root.after(100, self._poll_queue)
 
     def _on_progress(self, event: ProgressEvent):
-        label = STAGE_LABEL.get(event.stage, event.stage)
+        key = f"stage.{event.stage}"
+        label = t(key) if i18n.has(key) else event.stage
         if event.stage in DETERMINATE_STAGES:
             # diarize & transcribe mengirim fraction sungguhan -> bar bergerak nyata.
             self._set_bar_determinate()
@@ -750,38 +735,34 @@ class PolyScribeApp:
         self._set_running(False)
         self.result_path = res.txt_path
         if res.cancelled:
-            self.stage_label.config(text="Dihentikan — transkrip parsial disimpan.")
-            self.result_label.config(text=f"Parsial: {res.txt_path}")
+            self.stage_label.config(text=t("status.stopped"))
+            self.result_label.config(text=t("result.partial", path=res.txt_path))
         elif getattr(res, "loop_detected", False) or getattr(res, "lost_spans", None):
             # User HARUS tahu hasilnya mungkin rusak — jangan gagal senyap.
             n = len(res.speakers)
-            self.stage_label.config(text="Selesai DENGAN PERINGATAN.")
+            self.stage_label.config(text=t("status.done_warn"))
             self.result_label.config(
-                text=f"Selesai ({n} pembicara), TAPI perlu diperiksa: {res.txt_path}")
+                text=t("result.done_check", count=n, path=res.txt_path))
             parts = []
             if getattr(res, "loop_detected", False):
                 stamps = ", ".join(f"{int(t)//60:02d}:{int(t)%60:02d}"
                                    for t in (res.loop_times or []))
-                parts.append("Terdeteksi kemungkinan loop/halusinasi pada transkripsi "
-                             f"di sekitar: {stamps}.")
+                parts.append(t("msg.loop", stamps=stamps))
             if getattr(res, "lost_spans", None):
                 spans = "\n".join(
                     f"  • {format_timestamp(a)} – {format_timestamp(b)} ({format_span(b - a)})"
                     for a, b in res.lost_spans)
-                parts.append("Bagian BERSUARA berikut tak punya teks sama sekali — "
-                             f"ucapan di situ mungkin hilang:\n{spans}")
+                parts.append(t("msg.lost", spans=spans))
             messagebox.showwarning(
-                "Transkrip perlu diperiksa",
-                "\n\n".join(parts) + "\n\nBagian bertanda '=== PERINGATAN' di dalam "
-                ".txt perlu diperiksa.")
+                t("msg.check_title"),
+                t("msg.check_footer", parts="\n\n".join(parts)))
         else:
             n = len(res.speakers)
-            self.stage_label.config(text="Selesai.")
-            self.result_label.config(
-                text=f"Selesai ({n} pembicara): {res.txt_path}")
+            self.stage_label.config(text=t("status.done"))
+            self.result_label.config(text=t("result.done", count=n, path=res.txt_path))
         self._show_result_buttons()
         if res.output_warnings:
-            messagebox.showwarning("Sebagian file hasil tidak tertulis",
+            messagebox.showwarning(t("msg.outputs_title"),
                                    "\n".join(res.output_warnings))
         # Buka sekali, hanya bila run INI menghasilkan sidecar.
         if res.sidecar_path and res.lines:
@@ -791,27 +772,31 @@ class PolyScribeApp:
         self._set_bar_determinate()
         self.bar["value"] = 0
         self._set_running(False)
-        self.stage_label.config(text="Gagal.")
-        messagebox.showerror("Gagal memproses", _friendly_error(exc))
+        self.stage_label.config(text=t("status.failed"))
+        messagebox.showerror(t("msg.failed_title"), _friendly_error(exc))
 
     # --- Util UI ------------------------------------------------------------
     def _build_config(self) -> Config:
         cfg = Config()
+        cfg.ui_language = i18n.get_language()
         cfg.allow_vulkan = bool(self.gpu_var.get())
         # Backend cloud vs offline (2026-09-21).
-        if self.backend_var.get() == BACKEND_CLOUD:
+        if self.backend_var.get() == self.backend_cloud:
             cfg.asr_backend = "cloud"
             key = self._cloud_display_to_key.get(self.cloud_var.get(), "")
             cfg.cloud_provider = key
-        # Peta eksplisit (brief 47): tiap label dropdown -> kode bahasa. Fallback "en"
-        # cuma jaring; karena dropdown diisi dari LANG_LABEL_TO_CODE, tiap label pasti
-        # ada entrinya -> jaring tak pernah kepakai.
-        cfg.primary_language = LANG_LABEL_TO_CODE.get(self.lang_var.get(), "en")
-        cfg.diarizer_choice = MODE_TO_CHOICE.get(self.mode_var.get(), "pyannote")
+        # Peta eksplisit (brief 47). Fallback "en" cuma jaring; dropdown diisi dari
+        # peta yang sama, jadi tiap label pasti ada entrinya.
+        cfg.primary_language = self.lang_codes.get(self.lang_var.get(), "en")
+        cfg.diarizer_choice = self._mode_choice()
         return cfg
 
+    def _mode_choice(self) -> str:
+        return next((choice for choice, label in self.mode_labels.items()
+                     if label == self.mode_var.get()), "pyannote")
+
     def _update_mode_hint(self):
-        self.mode_hint.config(text=MODE_HINT.get(self.mode_var.get(), ""))
+        self.mode_hint.config(text=t(MODE_TEXT_KEY[self._mode_choice()] + "_hint"))
 
     def _set_running(self, running: bool):
         state = "disabled" if running else "normal"
@@ -870,13 +855,13 @@ class PolyScribeApp:
         sidecar = sidecar_path_for(self.result_path)
         hint = ""
         if not sidecar.exists():
-            hint = LEGACY_HINT
+            hint = t("result.legacy_hint")
         else:
             try:
                 if not speakers.load_sidecar(sidecar)["speakers"]:
-                    hint = "Tidak ada pembicara di transkrip ini."
+                    hint = t("result.no_speakers")
             except (OSError, ValueError) as e:
-                hint = f"Data pembicara tidak terbaca: {e}"
+                hint = t("result.bad_sidecar", error=e)
         self.speakers_btn.config(state="disabled" if hint else "normal")
         self.speakers_hint.config(text=hint)
 
@@ -889,13 +874,12 @@ class PolyScribeApp:
 
     def _open_path(self, path: str | None):
         if not path or not os.path.exists(path):
-            messagebox.showwarning("Tidak ditemukan",
-                                   "File/folder tidak ditemukan.")
+            messagebox.showwarning(t("msg.not_found_title"), t("msg.not_found"))
             return
         try:
             os.startfile(path)   # Windows: buka dengan aplikasi default
         except OSError as e:
-            messagebox.showerror("Gagal membuka", str(e))
+            messagebox.showerror(t("msg.open_failed_title"), str(e))
 
 
 def _make_selectable(parent, text: str, *, font=None, foreground=None,
@@ -946,25 +930,33 @@ def _make_selectable(parent, text: str, *, font=None, foreground=None,
     return widget
 
 
+def _price_hint(info) -> str:
+    if info.price_hint_per_hour_usd > 0:
+        return t("cloud.per_hour", price=f"{info.price_hint_per_hour_usd:.2f}")
+    return t("cloud.free")
+
+
 def _limit_summary(info) -> str:
     """String ringkas batas ukuran/durasi untuk header hint provider. Kalau
     adapter auto-chunk, sebut "auto-chunk"; kalau tidak, sebut batas keras."""
     if info.auto_chunks:
-        return "auto-chunk (tak ada batas total)"
+        return t("limit.auto_chunk")
     parts = []
     if info.max_duration_s > 0:
         if info.max_duration_s < 60:
-            parts.append(f"max {info.max_duration_s:.0f} dtk")
+            parts.append(t("limit.max_sec", value=f"{info.max_duration_s:.0f}"))
         elif info.max_duration_s < 3600:
-            parts.append(f"max {info.max_duration_s / 60:.0f} mnt")
+            parts.append(t("limit.max_min", value=f"{info.max_duration_s / 60:.0f}"))
         else:
-            parts.append(f"max {info.max_duration_s / 3600:.0f} jam")
+            parts.append(t("limit.max_hour",
+                           value=f"{info.max_duration_s / 3600:.0f}"))
     if info.max_size_mb > 0:
         if info.max_size_mb >= 1024:
             parts.append(f"{info.max_size_mb / 1024:.1f} GB")
         else:
             parts.append(f"{info.max_size_mb:.0f} MB")
-    return "batas " + " / ".join(parts) if parts else "tanpa batas ketat"
+    return (t("limit.prefix", parts=" / ".join(parts)) if parts
+            else t("limit.none"))
 
 
 def _friendly_error(exc: Exception) -> str:
@@ -972,10 +964,12 @@ def _friendly_error(exc: Exception) -> str:
     if isinstance(exc, FileNotFoundError):
         # Backend melempar pesan yang sudah jelas (model/binary hilang, dst).
         return str(exc)
-    return f"Terjadi kesalahan saat memproses:\n\n{exc}"
+    return t("msg.generic_error", error=exc)
 
 
 def main():
+    # Harus sebelum jendela dibangun: teks widget diambil sekali saat dibuat.
+    i18n.set_language(i18n.load_saved_language())
     root = tk.Tk()
     PolyScribeApp(root)
     root.mainloop()

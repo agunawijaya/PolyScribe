@@ -2,6 +2,9 @@
 models/
 vendor/
 
+# Preferensi UI per mesin (hanya pilihan bahasa)
+ui_settings.json
+
 # venv & cache
 .venv/
 __pycache__/

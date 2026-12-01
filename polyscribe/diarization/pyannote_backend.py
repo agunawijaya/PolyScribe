@@ -20,6 +20,7 @@ menembak ke internet).
 import os
 from pathlib import Path
 
+from ..i18n import t
 from .base import Diarizer, SpeakerTurn
 from ..progress import ProgressEvent
 
@@ -243,7 +244,8 @@ class PyannoteDiarizer(Diarizer):
         # pipeline adalah jendela BISU. Pakai "diarize_prep" -> GUI bar berdenyut &
         # label "Menyiapkan…" selama pyannote jalan; emit "diarize 100%" saat selesai.
         progress.emit(ProgressEvent(stage="diarize_prep", fraction=0.0,
-                                    message=f"pyannote di {self._device} — jendela panjang"))
+                                    message=t("progress.pyannote_prep",
+                                              device=self._device)))
 
         # Muat audio SENDIRI ke tensor in-memory & suapkan sebagai
         # {"waveform", "sample_rate"} — BUKAN path. Alasan: pemuat file bawaan
@@ -278,7 +280,7 @@ class PyannoteDiarizer(Diarizer):
             # retry SEKALI. Kalau retry masih gagal -> biar error naik ke user.
             progress.emit(ProgressEvent(
                 stage="diarize_prep", fraction=0.0,
-                message=f"VRAM habis ({oom.__class__.__name__}), pindah ke CPU & retry",
+                message=t("progress.vram", error=oom.__class__.__name__),
                 text_snippet="pyannote: CUDA OOM -> retry di CPU"))
             self._pipeline.to(torch.device("cpu"))
             self._device = torch.device("cpu")

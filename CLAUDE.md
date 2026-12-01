@@ -134,6 +134,8 @@ terpasang (Store bermasalah untuk native lib & PyInstaller).
                        menulis <nama>.polyscribe.json = sumber kebenaran + <nama>.md,
                        kontrak docs\OUTPUT_FORMAT.md),
                  keystore.py (2026-09-21, credential vault untuk API cloud),
+                 i18n.py (teks GUI ID/EN: tiap teks layar baru WAJIB lewat t() & ada
+                       di kedua bahasa; pesan CLI, baris note, log tetap Indonesia),
                  asr\ (base, faster_whisper_backend, whispercpp_backend,
                        cloud\ = base, registry, google_web, groq, openai,
                               deepgram, assemblyai, azure, google_cloud),

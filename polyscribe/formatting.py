@@ -8,9 +8,11 @@ membalik apa pun, biarkan viewer yang urus bidi.
 
 import json
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 
+from . import i18n
 from . import speakers as spk
 from .merge import MergedLine
 
@@ -90,12 +92,27 @@ def render_txt_from_sidecar(data: dict) -> str:
 def _talk_time(seconds: float) -> str:
     # Di bawah semenit ditulis detik, supaya tak muncul "0 mnt".
     if seconds < 60:
-        return f"{int(seconds + 0.5)} dtk"
-    return f"{int(seconds / 60 + 0.5)} mnt"
+        return i18n.t("md.seconds", value=int(seconds + 0.5))
+    return i18n.t("md.minutes", value=int(seconds / 60 + 0.5))
+
+
+# Awalan sintaks blok markdown menurut kontrak §3. Angka + "." / ")" hanya
+# dihitung bila diikuti spasi atau akhir baris, supaya "3.5" tak tersentuh.
+_MD_BLOCK_START = re.compile(r"^(?:[#\-*+>|]|\d+(?=[.)](?:\s|$))[.)])")
+
+
+def _escape_md(text: str) -> str:
+    """Tambah `\` di depan tanda sintaks blok. Untuk angka, backslash ditaruh di
+    depan tanda bacanya (`1\. satu`), bukan di depan angka."""
+    m = _MD_BLOCK_START.match(text)
+    if not m:
+        return text
+    at = m.end() - 1 if m.group(0)[0].isdigit() else 0
+    return text[:at] + "\\" + text[at:]
 
 
 def render_md_from_sidecar(data: dict) -> str:
-    """Isi .md sesuai kontrak §3."""
+    """Isi .md sesuai kontrak §3. Label mengikuti bahasa UI yang sedang aktif."""
     mapping = data["speakers"]
     colors = spk.color_indexes(mapping)
     stats = spk.speaker_stats(data)
@@ -107,22 +124,25 @@ def render_md_from_sidecar(data: dict) -> str:
 
     blocks = [
         f"# {Path(data['audio_file']).stem}",
-        f"**Tanggal:** {data['created_at'][:10]} · "
-        f"**Durasi:** {format_timestamp(data['duration_s'])} · "
-        f"**Pembicara:** {len(people)}",
+        f"**{i18n.t('md.date')}:** {data['created_at'][:10]} · "
+        f"**{i18n.t('md.duration')}:** {format_timestamp(data['duration_s'])} · "
+        f"**{i18n.t('md.speakers')}:** {len(people)}",
     ]
 
-    table = ["| | Pembicara | Durasi bicara |", "|---|---|---|"]
-    for group in people:
-        seconds = sum(stats[label]["duration_s"] for label in group)
-        percent = int(100.0 * seconds / total + 0.5) if total > 0 else 0
-        name = spk.display_name(group[0], mapping).replace("|", "\\|")
-        table.append(f"| {emoji(group[0])} | **{name}** | "
-                     f"{_talk_time(seconds)} ({percent}%) |")
+    table = [f"| | {i18n.t('md.speakers')} | {i18n.t('md.talk_time')} |",
+             "|---|---|---|"]
+    talk = [sum(stats[label]["duration_s"] for label in group) for group in people]
+    # Terlama bicara di atas; seri -> label terkecil dulu (urutan `people`).
+    for i in sorted(range(len(people)), key=lambda i: -talk[i]):
+        first = people[i][0]
+        percent = int(100.0 * talk[i] / total + 0.5) if total > 0 else 0
+        name = spk.display_name(first, mapping).replace("|", "\\|")
+        table.append(f"| {emoji(first)} | **{name}** | "
+                     f"{_talk_time(talk[i])} ({percent}%) |")
     blocks += ["\n".join(table), "---"]
 
-    # Entry berurutan milik orang yang sama berbagi satu header; tiap entry tetap
-    # paragraf sendiri. Teks selalu di baris sumber di bawah header (bidi).
+    # Entry berurutan milik orang yang sama berbagi satu header. Header dan tiap
+    # entry jadi blok sendiri (dipisah baris kosong) = paragraf sendiri.
     person_of = {label: i for i, group in enumerate(people) for label in group}
     current = None
     for e in data["entries"]:
@@ -131,14 +151,12 @@ def render_md_from_sidecar(data: dict) -> str:
             current = None
             continue
         person = person_of[e["speaker"]]
-        if person == current:
-            blocks.append(e["text"])
-        else:
+        if person != current:
             first = people[person][0]
-            header = (f"{emoji(first)} **{spk.display_name(first, mapping)}** · "
-                      f"`{format_timestamp(e['start'])}`")
-            blocks.append(f"{header}\n{e['text']}")
+            blocks.append(f"{emoji(first)} **{spk.display_name(first, mapping)}** · "
+                          f"`{format_timestamp(e['start'])}`")
             current = person
+        blocks.append(_escape_md(e["text"]))
 
     return "\n\n".join(blocks) + "\n"
 
@@ -268,18 +286,19 @@ class IncrementalTxtWriter:
             write_sidecar(self.sidecar_path, data)
             self.sidecar_written = True
         except (OSError, TypeError, ValueError) as e:
-            self.warnings.append(f"Sidecar gagal ditulis: {e}")
+            self.warnings.append(i18n.t("warn.sidecar", error=e))
             # Sidecar lama sudah tak cocok dengan .txt baru. Kalau dibiarkan,
             # rename nanti menimpa .txt baru dengan transkrip lama.
             try:
                 self.sidecar_path.unlink(missing_ok=True)
             except OSError:
-                self.warnings.append(f"Hapus manual sidecar lama: {self.sidecar_path}")
+                self.warnings.append(i18n.t("warn.sidecar_stale",
+                                            path=self.sidecar_path))
             return
         try:
             write_md_from_sidecar(self.md_path, data)
         except (OSError, KeyError, ValueError) as e:
-            self.warnings.append(f".md gagal ditulis: {e}")
+            self.warnings.append(i18n.t("warn.md", error=e))
 
     def discard(self) -> None:
         """Batal-karena-error: tutup handle TANPA rename.

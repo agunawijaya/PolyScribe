@@ -1,6 +1,7 @@
 # Kontrak Format Output PolyScribe — v1
 
-Status: **disetujui PM/Architect 2026-11-30.** Berlaku untuk desktop
+Status: **disetujui PM/Architect 2026-11-30; revisi 2026-12-01** (hasil review
+Programmer desktop D1: celah akhir baris, warna, undo Pisahkan, layout .md, bahasa). Berlaku untuk desktop
 (`agunawijaya/PolyScribe`) DAN mobile (`agunawijaya/PolyScribe-Mobile`).
 Salinan identik ada di kedua repo, di `docs/OUTPUT_FORMAT.md`. Mengubah file ini
 di satu repo tanpa repo lain = drift. Perubahan butuh keputusan user, lalu kedua
@@ -54,6 +55,11 @@ Aturan:
 - `speaker` di `entries` selalu **label mentah** (`SPEAKER_00`, ...,
   `SPEAKER_??`). Tidak pernah diganti nama.
 - `speakers.<label>.name`: `null` = belum diberi nama (dilewati).
+- `speakers.<label>.name_before_merge` (opsional): nama label ini (boleh `null`)
+  **tepat sebelum** ia masuk ke sebuah grup gabung. Diisi saat user
+  mengonfirmasi gabung, untuk setiap anggota grup yang baru bergabung; dihapus
+  saat Pisahkan. Dipakai Pisahkan untuk memulihkan kondisi pra-gabung secara
+  persis.
 - Run yang dihentikan (Stop) tetap menulis sidecar dengan `"cancelled": true`.
 - Opsional: `"turns": [{"start": 5.0, "end": 11.9, "speaker": "SPEAKER_00"}, ...]`
   = turn diarization mentah (sesudah cleanup). Dipakai untuk memilih sampel yang
@@ -77,8 +83,13 @@ gabung murni akibat nama yang sama.
 - Gabung **tidak mengubah `entries`**. Baris berurutan milik orang yang sama
   TIDAK dilebur di .txt (tetap satu baris per entry). Renderer .md boleh
   mengelompokkannya secara visual (lihat §3).
-- **Undo / pisahkan** = beri salah satu label nama lain atau kosongkan namanya.
-  Selalu mungkin, kapan saja, tanpa memproses ulang audio.
+- **Pisahkan** = setiap anggota grup kembali ke `name_before_merge`-nya. Hasilnya
+  identik dengan kondisi sebelum gabung, kapan pun Pisahkan dilakukan, selama
+  nama anggota tidak diubah sesudah gabung. Kalau nama grup diubah sesudah
+  gabung, Pisahkan tetap memulihkan nama pra-gabung (nama baru grup hilang).
+- **Urungkan** (satu tingkat) = kembali ke pemetaan sebelum simpan terakhir.
+- Undo selalu mungkin tanpa memproses ulang audio, karena `entries` tidak pernah
+  berubah.
 - UI **wajib** menampilkan peringatan sebelum gabung terjadi (teks di
   `PRODUCT_SPEC` §Rename), dan menyebut bahwa gabung bisa dibatalkan.
 
@@ -91,8 +102,9 @@ gabung murni akibat nama yang sama.
 ```
 - `‎` = LRM (U+200E) tepat setelah titik dua, seperti `formatting.py` desktop.
 - Baris `note` ditulis verbatim di posisinya.
-- Encoding **UTF-8 dengan BOM** (utf-8-sig), di kedua platform, supaya golden
-  file desktop vs mobile bisa dibandingkan byte-per-byte.
+- Encoding **UTF-8 dengan BOM** (utf-8-sig), akhir baris **CRLF**, di kedua
+  platform (perilaku desktop sejak v1), supaya golden file desktop vs mobile bisa
+  dibandingkan byte-per-byte.
 - Sebelum diberi nama apa pun, .txt hasil render ulang dari sidecar harus
   **byte-identik** dengan .txt hasil run aslinya. (Ini tes regresi wajib.)
 
@@ -105,9 +117,10 @@ GitHub dan banyak viewer, jadi **tidak dipakai**. Warna dibawa oleh **emoji
 lingkaran berwarna** + nama tebal, yang tampil di semua viewer (GitHub, Obsidian,
 Notion, WhatsApp preview, Gmail).
 
-Palet urut (berdasarkan indeks label mentah terkecil dari tiap orang):
-`🔵 🟢 🟠 🟣 🔴 🟡 🟤 ⚫` — orang ke-9 dst. mengulang dari awal. Orang hasil gabung
-memakai warna label terkecilnya. Aplikasi (UI) memakai warna yang sama dengan
+Palet: `🔵 🟢 🟠 🟣 🔴 🟡 🟤 ⚫` (indeks 0–7).
+**Warna = nomor label mentah**: `SPEAKER_03` → indeks 3, `SPEAKER_09` → indeks 1
+(mod 8), `SPEAKER_??` → ⚫. Orang hasil gabung memakai warna label terkecilnya.
+Dengan aturan ini gabung/pisah tidak pernah mengubah warna orang lain. Aplikasi (UI) memakai warna yang sama dengan
 emoji ini supaya kartu pembicara, transkrip, dan file .md konsisten.
 
 Struktur:
@@ -126,9 +139,11 @@ Struktur:
 ---
 
 🔵 **Budi** · `00:00:05`
+
 Selamat pagi semua. Kita mulai dari agenda pertama.
 
 🟢 **SPEAKER_01** · `00:00:12`
+
 إن شاء الله
 
 > ⚠️ [00:47:37] === PERINGATAN: ...
@@ -136,12 +151,28 @@ Selamat pagi semua. Kita mulai dari agenda pertama.
 
 Aturan:
 - Entry `line` berurutan milik **orang yang sama** dikelompokkan di bawah satu
-  header (`emoji **nama** · `hh:mm:ss``), timestamp = entry pertama kelompok;
-  tiap entry tetap jadi paragraf/baris sendiri di bawahnya.
+  header (`emoji **nama** · `hh:mm:ss``), timestamp = entry pertama kelompok.
+  **Satu baris kosong** antara header dan teks, dan antara setiap entry — setiap
+  entry jadi paragraf sendiri (CommonMark menggabung baris tanpa baris kosong).
 - Entry `note` ditulis sebagai blockquote `> ⚠️ …` dan memutus kelompok.
 - Teks Arab diletakkan di barisnya sendiri (tidak satu baris dengan header),
   supaya bidi viewer tidak membalik urutan header.
-- Encoding UTF-8 **tanpa** BOM.
+- Encoding UTF-8 **tanpa** BOM, akhir baris **LF**.
+- Tabel pembicara diurutkan menurut durasi bicara terbesar (sama dengan urutan
+  kartu di dialog Kenali Pembicara).
+- Durasi bicara: ≥ 60 dtk → menit dibulatkan ke terdekat (`22 mnt`); < 60 dtk →
+  `45 dtk`. Persen dibulatkan ke bilangan bulat.
+- "Jumlah giliran" (di UI) = jumlah entry `line` milik orang itu.
+- Teks transkrip di-escape bila baris diawali sintaks markdown blok:
+  - `#`, `-`, `*`, `+`, `>`, `|` → `\` di depan karakter itu (`\- butir`);
+  - angka diikuti `.` atau `)` **lalu spasi atau akhir baris** → `\` di depan
+    tanda bacanya, bukan di depan angka (`1\. satu`, `12\) dua`). `3.5 juta`
+    tidak disentuh.
+  Teks lain tidak diubah. (CommonMark hanya meng-escape tanda baca; `\` di depan
+  angka akan tampil apa adanya — temuan D1b.)
+- **Bahasa label** (`Tanggal/Date`, `Durasi/Duration`, `Pembicara/Speakers`,
+  `Durasi bicara/Speaking time`, `mnt/min`, `dtk/sec`) mengikuti bahasa UI saat
+  file ditulis (ID atau EN). Teks transkrip & baris `note` tidak diterjemahkan.
 - Durasi bicara = jumlah `end - start` entry milik orang itu; persen terhadap
   total durasi bicara semua orang (bukan durasi rekaman).
 

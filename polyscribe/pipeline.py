@@ -20,6 +20,7 @@ from .diarization import select_diarizer, load_diarizer_with_fallback
 from .diarization.cleanup import cleanup_turns
 from .hardware import detect
 from .merge import StreamingMerger, relabel_turns_contiguous, MergedLine
+from . import i18n
 from .formatting import (IncrementalTxtWriter, output_path_for, format_span,
                          format_timestamp)
 from .loopguard import (LoopDetector, collapse_repeats, collapse_stream_repeats,
@@ -198,7 +199,8 @@ def transcribe_file(audio_path: str, config, sink: ProgressSink,
     # --- Tahap load ---
     # Sub-message per langkah supaya user tak menatap "Memuat model" bisu 60-120 dtk
     # (bug UX 2026-08). Load stage tetap pulsing di GUI; message = keterangan sub-tahap.
-    sink.emit(ProgressEvent(stage="load", fraction=0.0, message="mendekode audio"))
+    sink.emit(ProgressEvent(stage="load", fraction=0.0,
+                            message=i18n.t("progress.decode")))
 
     # Decode ke satu WAV 16k mono yang dipakai bersama ASR & diarization.
     work_dir = Path(tempfile.mkdtemp(prefix="polyscribe_"))
@@ -213,23 +215,25 @@ def transcribe_file(audio_path: str, config, sink: ProgressSink,
     if getattr(config, "use_spatial_cues", False) or getattr(config, "use_itd_split", False):
         try:
             sink.emit(ProgressEvent(stage="load", fraction=0.0,
-                                    message="mendekode audio (stereo)"))
+                                    message=i18n.t("progress.decode_stereo")))
             wav_stereo = audio.decode_to_16k_stereo(
                 audio_path, str(work_dir / "audio_16k_stereo.wav"))
         except Exception:
             wav_stereo = None      # gagal decode stereo tak boleh menggagalkan run
 
     sink.emit(ProgressEvent(stage="load", fraction=0.0,
-                            message=f"memuat ASR ({asr.name})"))
+                            message=i18n.t("progress.load_asr", name=asr.name)))
     asr.load()
     # Muat diarizer dengan jaring pengaman RUNTIME: kalau pyannote (Akurat) gagal
     # dimuat karena alasan APA PUN (bukan cuma paket absen — itu sudah dicek di UI),
     # jatuh anggun ke sherpa + pesan ramah, JANGAN matikan app (brief 43). diarizer
     # bisa tertukar ke sherpa di sini; sisa pipeline pakai yang dikembalikan.
     sink.emit(ProgressEvent(stage="load", fraction=0.0,
-                            message=f"memuat diarization ({diarizer.name})"))
+                            message=i18n.t("progress.load_diarizer",
+                                           name=diarizer.name)))
     diarizer = load_diarizer_with_fallback(diarizer, config, sink)
-    sink.emit(ProgressEvent(stage="load", fraction=1.0, message="model siap"))
+    sink.emit(ProgressEvent(stage="load", fraction=1.0,
+                            message=i18n.t("progress.ready")))
 
     # Knob cleanup/merge mengikuti diarizer yang BENAR-BENAR dipakai (sesudah
     # fallback), bukan yang diminta — lihat Config.tuning_for_diarizer (brief 50).
@@ -463,6 +467,9 @@ def run_pipeline_to_queue(audio_path, config, out_queue, cancel_event=None) -> N
     initial_set = cancel_event is not None and cancel_event.is_set()
     log_cancel_event(source="pipeline_start",
                      detail=f"initial cancel_event.is_set()={initial_set} for {audio_path}")
+    # Proses anak mulai dari nol: bahasa UI (pesan progres & label .md) harus
+    # disetel ulang di sini.
+    i18n.set_language(config.ui_language)
     try:
         sink = _QueueProgressSink(out_queue)
         res = transcribe_file(audio_path, config, sink, cancel_event=cancel_event)

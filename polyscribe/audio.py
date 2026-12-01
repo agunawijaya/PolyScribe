@@ -13,6 +13,8 @@ from pathlib import Path
 
 from imageio_ffmpeg import get_ffmpeg_exe
 
+from .i18n import t
+
 
 TARGET_RATE = 16000
 TARGET_CHANNELS = 1
@@ -75,7 +77,7 @@ def cut_clip_16k_mono(src_path: str, start: float, end: float,
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if result.returncode != 0:
         tail = "\n".join(result.stderr.strip().splitlines()[-5:])
-        raise RuntimeError(f"ffmpeg gagal memotong klip:\n{tail}")
+        raise RuntimeError(t("audio.clip_failed", detail=tail))
     return str(out_wav_path)
 
 
