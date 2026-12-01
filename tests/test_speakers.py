@@ -366,14 +366,15 @@ def test_label_without_lines_has_no_sample():
     assert spk.pick_samples(data, "SPEAKER_05") == []
 
 
-def test_display_quote_adds_rlm_at_end_only_for_arabic_first_text():
-    assert spk.display_quote(ARABIC) == ARABIC + "‏"
-    assert spk.display_quote("2026: " + ARABIC) == "2026: " + ARABIC + "‏"
+def test_display_quote_wraps_arabic_first_text_in_rlm_both_sides():
+    R = "‏"
+    assert spk.display_quote(ARABIC) == R + ARABIC + R
+    assert spk.display_quote("2026: " + ARABIC) == R + "2026: " + ARABIC + R
     assert spk.display_quote("Dubai Now " + ARABIC) == "Dubai Now " + ARABIC
     assert spk.display_quote("2026 … !") == "2026 … !"
     long = spk.snippet(" ".join([ARABIC] * 6))
-    assert spk.display_quote(long) == long + "‏"      # berakhir "…" + RLM
-    assert not spk.display_quote(ARABIC).startswith("‏")
+    assert spk.display_quote(long) == R + long + R        # awal "…"-less; akhir "…"
+    assert spk.display_quote(ARABIC).startswith("‏")
 
 
 def test_md_escape_rules_from_contract():
@@ -675,7 +676,22 @@ def test_estimated_quote_keeps_arabic_order_and_reading_direction():
 def test_estimated_quote_is_at_least_forty_characters():
     text = "a b c d e f g h i j k l m n o p q r s t u v w x y z " * 3
     piece = spk.estimate_quote(text, 0.0, 300.0, 100.0, 1.0)   # tebakan sangat pendek
-    assert len(piece.strip("…")) >= 30                          # 40 minus pemotongan kata
+    assert len(piece.strip("…")) >= spk.QUOTE_MIN_CHARS
+
+
+def test_quote_near_end_is_pulled_back_to_forty_characters():
+    """Kasus SPEAKER_03 (D1e): baris 90 karakter, awal jatuh di karakter 66 -> sisa
+    24 karakter. Awal dimundurkan sampai kutipan 40 karakter, di batas kata."""
+    text = " ".join(f"kata{i:02d}" for i in range(13))  # 13 x 6 huruf + 12 spasi = 90
+    assert len(text) == 90
+    piece = spk.estimate_quote(text, 0.0, 90.0, 66.0, 8.0)
+    core = piece.strip("…")
+    assert len(core) >= spk.QUOTE_MIN_CHARS, (len(core), piece)
+    assert piece.startswith("…")                       # ada teks sebelumnya -> "…" di awal
+    assert core in text                                # kata utuh, tak dikarang
+    assert not piece.endswith("…")                     # sampai akhir baris, tak terpotong
+    short = "pendek sekali"                              # baris < 40 karakter: seluruhnya
+    assert spk.estimate_quote(short, 0.0, 10.0, 8.0, 2.0) == short
 
 
 def test_stop_during_diarization_writes_nothing_and_cleans_work_dir():

@@ -219,13 +219,13 @@ def snippet(text: str, limit: int = QUOTE_MAX_CHARS) -> str:
 
 
 def display_quote(quote: str) -> str:
-    """Kutipan untuk LAYAR. Yang huruf kuat pertamanya Arab diakhiri RLM: di Tk,
-    RLM di awal tak menolong `،…` di ujung. Tak pernah dipakai untuk sidecar,
-    .txt, atau .md."""
+    """Kutipan untuk LAYAR. Yang huruf kuat pertamanya Arab diapit RLM di awal dan
+    di akhir: `…` di awal/akhir adalah karakter netral, dan tanpa RLM Tk menaruhnya
+    di sisi yang keliru. Tak pernah dipakai untuk sidecar, .txt, atau .md."""
     for ch in quote:
         direction = unicodedata.bidirectional(ch)
         if direction in ("L", "R", "AL"):
-            return quote + RLM if direction == "AL" else quote
+            return RLM + quote + RLM if direction == "AL" else quote
     return quote
 
 
@@ -275,6 +275,11 @@ def estimate_quote(text: str, line_start: float, line_dur: float,
         return ""
     a = int(n * (t0 - line_start) / line_dur)
     a = min(max(a, 0), n)
+    if n - a < QUOTE_MIN_CHARS:             # sisa dari awal terlalu pendek -> mundur
+        a = max(0, n - QUOTE_MIN_CHARS)
+        if a > 0 and text[a - 1] != " ":    # mundur ke awal kata, bukan ke tengah kata
+            space = text.rfind(" ", 0, a)
+            a = space + 1 if space != -1 else 0
     length = int(round(n * width / line_dur))
     length = min(QUOTE_MAX_CHARS, max(QUOTE_MIN_CHARS, length))
     b = min(n, a + length)
@@ -286,6 +291,9 @@ def estimate_quote(text: str, line_start: float, line_dur: float,
         space = text.rfind(" ", a, b)
         if space > a:
             b = space
+    if b < n and b - a < QUOTE_MIN_CHARS:   # terlalu pendek setelah dipotong -> maju ke spasi
+        space = text.find(" ", a + QUOTE_MIN_CHARS)
+        b = space if space != -1 else n
     piece = text[a:b].strip()
     if a > 0:
         piece = "…" + piece
