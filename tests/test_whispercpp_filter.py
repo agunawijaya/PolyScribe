@@ -106,6 +106,22 @@ def test_explicit_prompt_wins_over_language_default():
     assert cmd[cmd.index("--prompt") + 1] == "Contoh, dengan tanda baca."
 
 
+def test_default_max_context_is_zero():
+    # D2 (2026-12-02): -mc 24/8 loop berat di audio Arab; default harus 0 lewat
+    # Config DAN lewat fallback backend bila atribut config hilang.
+    from polyscribe.asr.whispercpp_backend import WhisperCppVulkanBackend
+    from polyscribe.config import Config
+    assert Config().whispercpp_max_context == 0
+    cmd = WhisperCppVulkanBackend(Config())._build_cmd("x.wav", "x", "ar")
+    assert cmd[cmd.index("-mc") + 1] == "0"
+
+    class Tanpa:                       # config tanpa atribut -> fallback backend
+        whispercli_exe = "a"
+        whisper_ggml_path = "b"
+    cmd = WhisperCppVulkanBackend(Tanpa())._build_cmd("x.wav", "x", "ar")
+    assert cmd[cmd.index("-mc") + 1] == "0"
+
+
 if __name__ == "__main__":
     import traceback
     passed = failed = 0

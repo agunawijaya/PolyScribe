@@ -225,9 +225,12 @@ klip Arab — dan GAGAL di mesin yang belum punya fixture, mis. laptop NVIDIA 20
 ## Config default v1 (verbatim — nilai efektif di config.py)
 
     diarizer_choice        = "pyannote"   # Akurat (default) | "sherpa" = Cepat
-    whispercpp_max_context = 24           # brief 51: naik dari 8. Tanda baca 8,2->13,1
-                                          # & loop 2->0 di rekaman 43 mnt. Regime
-                                          # >45 mnt BELUM teruji (file uji hilang).
+    whispercpp_max_context = 0            # D2 2026-12-02: turun dari 24 -> 0. -mc 24 loop
+                                          # berat di audio ARAB (lihat Isu terbuka 1).
+                                          # Riwayat: 8 (brief 23) -> 24 (brief 51, hanya
+                                          # diukur di audio Inggris) -> 0 (D2).
+    asr_condition_on_previous_text = True # faster-whisper; knob baru D2, default sesuai
+                                          # keputusan di FEAT_2026-12-02_D2_result.md
     primary_language       = "en"         # "auto" untuk file multibahasa
     asr_initial_prompt     = ""           # kosong = pakai contoh tanda baca per bahasa
     asr_carry_initial_prompt = True       # ulangi contoh itu di SETIAP jendela
@@ -252,7 +255,15 @@ klip Arab — dan GAGAL di mesin yang belum punya fixture, mis. laptop NVIDIA 20
 ## Isu terbuka (jujur) — diperbarui 2026-08-11
 
 **Risiko yang BELUM terukur (paling penting — jangan diklaim aman):**
-1. **`-mc 24` belum diuji di rekaman >45 menit.** Nilai lama (8) dipilih dari sweep
+1. **RIWAYAT `-mc` (D2, 2026-12-02): default sekarang 0.** Sapuan M1-D repo mobile
+   menemukan `-mc 24` (default sejak brief 51) loop berat pada audio Arab UC1 — di HP
+   dan PC; `-mc 0`: 3,3 -> 39,9 kata/mnt, kata unik 2% -> 42%. Brief 51 memilih 24 dari
+   audio INGGRIS saja; bukti itu tak berlaku untuk Arab. Angka ukur ulang di mesin ini:
+   `prompts\results\FEAT_2026-12-02_D2_result.md`. Risiko lama di bawah (tanda baca &
+   rekaman >45 mnt) berlaku untuk -mc 24 dan BELUM diukur ulang untuk -mc 0 di audio
+   Inggris panjang — tanda baca bisa turun lagi (brief 23: `-mc 0` P0 meruntuhkan merge
+   di Inggris). Jalankan `tester51_mc_loopgate.py` bila ada rekaman Inggris panjang.
+   Teks lama: **`-mc 24` belum diuji di rekaman >45 menit.** Nilai lama (8) dipilih dari sweep
    di Std-12 PENUH (102 mnt) yang loop-nya di 47:37 & 1:12:21. Bukti terpanjang yang
    ada sekarang cuma 43 menit; file Std-12 sudah tak ada di mesin ini. Kalau muncul
    rekaman panjang: jalankan `prompts\scripts\tester51_mc_loopgate.py` (ganti FIXTURE)

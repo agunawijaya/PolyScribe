@@ -174,7 +174,9 @@ class WhisperCppVulkanBackend(AsrBackend):
             # terlalu pendek jadi bahan bakar loop. loopguard tetap jadi jaring pengaman.
             # PENTING: fallback WAJIB 8, bukan 32 — 32 meloop parah (38 penanda di
             # Std-12). Bila atribut config hilang, jangan diam-diam kembali ke nilai loop.
-            "-mc", str(getattr(self.config, "whispercpp_max_context", 8)),
+            "-mc", str(getattr(self.config, "whispercpp_max_context", 0)),
+            # (D2 2026-12-02: fallback & default config kini 0 — -mc 8/24 loop berat
+            # di audio Arab. Catatan fallback "WAJIB 8" di atas riwayat brief 18/22.)
             # Kunci pengaman decoder-fail SECARA EKSPLISIT (jangan andalkan default:
             # bila binary diganti, default bisa beda dan bug ini kembali diam-diam).
             # Fallback temperature DIBIARKAN menyala (jangan pakai --no-fallback).

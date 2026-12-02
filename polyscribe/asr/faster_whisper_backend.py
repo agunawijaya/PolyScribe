@@ -206,6 +206,7 @@ class FasterWhisperBackend(AsrBackend):
                 word_timestamps=True,
                 vad_filter=vad,
                 initial_prompt=init_prompt,
+                condition_on_previous_text=bool(getattr(self, "condition_on_previous_text", True)),
                 clip_timestamps=[restart_at] if restart_at else "0",
             )
             total = float(getattr(info, "duration", 0.0)) or 0.0
