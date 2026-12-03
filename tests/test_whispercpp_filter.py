@@ -57,14 +57,13 @@ def _cmd(**overrides):
     cfg = Config()
     for k, v in overrides.items():
         setattr(cfg, k, v)
-    return WhisperCppVulkanBackend(cfg)._build_cmd("a.wav", "a", "en")
+    lang = cfg.primary_language          # sama dengan yang dikirim transcribe()
+    return WhisperCppVulkanBackend(cfg)._build_cmd("a.wav", "a", lang)
 
 
 def test_cmd_uses_config_max_context():
-    from polyscribe.config import Config
-    cmd = _cmd()
-    assert "-mc" in cmd
-    assert cmd[cmd.index("-mc") + 1] == str(Config().whispercpp_max_context)
+    cmd = _cmd(primary_language="id", whispercpp_max_context_by_language={"id": 7})
+    assert cmd[cmd.index("-mc") + 1] == "7"
 
 
 def test_cmd_passes_initial_prompt():
@@ -104,6 +103,23 @@ def test_explicit_prompt_wins_over_language_default():
     # User yang sengaja mengisi prompt tetap dihormati, bahasa apa pun.
     cmd = _cmd(primary_language="ar", asr_initial_prompt="Contoh, dengan tanda baca.")
     assert cmd[cmd.index("--prompt") + 1] == "Contoh, dengan tanda baca."
+
+
+def test_default_max_context_per_language():
+    # D2b: "en" tetap 24; bahasa lain (termasuk "auto" & yang tak terdaftar) = 0.
+    for lang, mc in (("en", "24"), ("ar", "0"), ("id", "0"), ("auto", "0"), ("fr", "0")):
+        cmd = _cmd(primary_language=lang)
+        assert cmd[cmd.index("-mc") + 1] == mc, f"{lang} seharusnya -mc {mc}"
+
+
+def test_max_context_fallback_without_knob():
+    from polyscribe.asr.whispercpp_backend import WhisperCppVulkanBackend
+
+    class Tanpa:                       # config tanpa knob -> fallback backend
+        whispercli_exe = "a"
+        whisper_ggml_path = "b"
+    cmd = WhisperCppVulkanBackend(Tanpa())._build_cmd("x.wav", "x", "en")
+    assert cmd[cmd.index("-mc") + 1] == "0"
 
 
 if __name__ == "__main__":

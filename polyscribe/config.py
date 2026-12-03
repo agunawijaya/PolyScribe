@@ -81,6 +81,10 @@ class Config:
     # situ dengan konteks segar. False = perilaku lama (hanya dipangkas loopguard,
     # ucapan di bawahnya hilang). Tak berlaku bila vad_filter=True.
     asr_stuck_restart: bool = True
+    # faster-whisper: jendela berikutnya mewarisi teks jendela sebelumnya (default
+    # library = True). Ada supaya D2 (2026-12-02) bisa mengukur True vs False; lihat
+    # prompts/results/FEAT_2026-12-02_D2_result.md untuk keputusan defaultnya.
+    asr_condition_on_previous_text: bool = True
     # Initial prompt: contoh text yang di-prepend sebelum decode. Berguna untuk
     # "nudge" Whisper ke pola output tertentu — mis. tanda baca lengkap, atau
     # nama-nama peserta/istilah teknis. Kosong = tak ada nudge. Efek verifikasi
@@ -209,7 +213,22 @@ class Config:
     # prompts\scripts\tester51_mc_loopgate.py (ganti FIXTURE) sebelum percaya diri.
     # Peringan: loopguard kini memangkas loop LINTAS-segmen & selalu menandai, jadi
     # kegagalan terlihat, tak senyap. Untuk kembali ke perilaku lama: setel 8 di sini.
-    whispercpp_max_context: int = 24
+    #
+    # D2 (2026-12-02): sapuan M1-D repo mobile menemukan -mc 24 loop berat pada audio
+    # ARAB (UC1, 10 mnt pertama, turbo q8_0, -l ar): 3,3 kata/mnt, kata unik 2%,
+    # 575 dtk bersuara tanpa teks. Dengan -mc 0: 39,9 kata/mnt, 42%, 0 dtk. Angka
+    # brief 51 di atas diukur di audio INGGRIS saja; bukan bukti untuk Arab.
+    #
+    # D2b: karena itu defaultnya PER BAHASA. "en" tetap 24 (risiko tanda baca/merge
+    # brief 23/51); bahasa lain, termasuk "auto", dapat 0. --vad bawaan whisper.cpp
+    # v1.9.6 TIDAK dipakai (waktu token salah -> merge word-level salah).
+    #
+    # Cara kerja sebenarnya (Tester D2b, dicek di source v1.9.6): prompt "en" 40 token
+    # dipotong ke 23 terakhir, jadi pada 24 tak tersisa jatah konteks transkrip; pada
+    # 0 initial prompt (termasuk asr_initial_prompt dari user) diabaikan. Beda 24 vs 0
+    # untuk "en" = "ekor prompt tanda baca" vs "tanpa prompt". Nilai >= 41 belum diukur.
+    whispercpp_max_context_by_language: dict = field(
+        default_factory=lambda: {"en": 24})
 
     # Substring nama file model embedding pilihan (kosong = auto, WeSpeaker/ResNet
     # diutamakan). Diisi mis. "wespeaker" untuk mengunci model tertentu.
@@ -303,6 +322,10 @@ class Config:
         if explicit:
             return explicit
         return ASR_PUNCTUATION_PROMPTS.get(str(self.primary_language).lower(), "")
+
+    def whispercpp_max_context_for(self, language: str) -> int:
+        """Nilai -mc whisper-cli untuk bahasa ini; yang tak terdaftar = 0."""
+        return self.whispercpp_max_context_by_language.get(str(language).lower(), 0)
 
     def tuning_for_diarizer(self, diarizer_name: str):
         """(min_turn, min_speaker_frac, island_max_s) untuk diarizer yang BENAR-BENAR

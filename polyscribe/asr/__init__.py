@@ -59,6 +59,7 @@ def _fw(config, device, default_compute) -> AsrBackend:
     be.vad_filter = bool(getattr(config, "vad_filter", True))
     be.initial_prompt = str(getattr(config, "asr_initial_prompt", "") or "")
     be.stuck_restart = bool(getattr(config, "asr_stuck_restart", True))
+    be.condition_on_previous_text = bool(getattr(config, "asr_condition_on_previous_text", True))
     return be
 
 

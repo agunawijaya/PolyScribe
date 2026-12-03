@@ -170,11 +170,11 @@ class WhisperCppVulkanBackend(AsrBackend):
             # diri & TAK pernah pulih (whisper.cpp tak punya prompt_reset_on_temperature
             # seperti faster-whisper). P0 sempat pakai -mc 0 (mati total) — itu membunuh
             # loop TAPI juga tanda baca/akurasi kata → merge runtuh jadi satu blok.
-            # Solusi: konteks PENDEK (default 8): cukup untuk tanda baca & granularitas,
-            # terlalu pendek jadi bahan bakar loop. loopguard tetap jadi jaring pengaman.
-            # PENTING: fallback WAJIB 8, bukan 32 — 32 meloop parah (38 penanda di
-            # Std-12). Bila atribut config hilang, jangan diam-diam kembali ke nilai loop.
-            "-mc", str(getattr(self.config, "whispercpp_max_context", 8)),
+            # Nilainya beda per bahasa (D2b 2026-12-02): "en" 24, lainnya 0 (audio Arab
+            # loop berat dgn 24). Di v1.9.6, 24 praktis hanya memuat ~23 token ekor
+            # initial prompt (konteks transkrip bergulir = 0), dan 0 mematikan prompt
+            # sama sekali. Angka ada di config.py. loopguard tetap jadi jaring pengaman.
+            "-mc", str(self._max_context(lang)),
             # Kunci pengaman decoder-fail SECARA EKSPLISIT (jangan andalkan default:
             # bila binary diganti, default bisa beda dan bug ini kembali diam-diam).
             # Fallback temperature DIBIARKAN menyala (jangan pakai --no-fallback).
@@ -208,6 +208,11 @@ class WhisperCppVulkanBackend(AsrBackend):
             if getattr(self.config, "asr_carry_initial_prompt", True):
                 cmd += ["--carry-initial-prompt"]
         return cmd
+
+    def _max_context(self, lang: str) -> int:
+        # Config tanpa knob ini -> 0, nilai yang tak memicu loop.
+        pilih = getattr(self.config, "whispercpp_max_context_for", None)
+        return pilih(lang) if callable(pilih) else 0
 
     def _run(self, cmd, progress, cancel_event, total, wav_16k_mono_path, lang):
         proc = subprocess.Popen(
