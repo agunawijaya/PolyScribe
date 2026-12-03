@@ -170,9 +170,10 @@ class WhisperCppVulkanBackend(AsrBackend):
             # diri & TAK pernah pulih (whisper.cpp tak punya prompt_reset_on_temperature
             # seperti faster-whisper). P0 sempat pakai -mc 0 (mati total) — itu membunuh
             # loop TAPI juga tanda baca/akurasi kata → merge runtuh jadi satu blok.
-            # Nilainya beda per bahasa (D2b 2026-12-02): "en" butuh konteks pendek
-            # demi tanda baca, sedangkan audio Arab loop berat kalau diberi konteks.
-            # Angka & riwayatnya ada di config.py. loopguard tetap jadi jaring pengaman.
+            # Nilainya beda per bahasa (D2b 2026-12-02): "en" 24, lainnya 0 (audio Arab
+            # loop berat dgn 24). Di v1.9.6, 24 praktis hanya memuat ~23 token ekor
+            # initial prompt (konteks transkrip bergulir = 0), dan 0 mematikan prompt
+            # sama sekali. Angka ada di config.py. loopguard tetap jadi jaring pengaman.
             "-mc", str(self._max_context(lang)),
             # Kunci pengaman decoder-fail SECARA EKSPLISIT (jangan andalkan default:
             # bila binary diganti, default bisa beda dan bug ini kembali diam-diam).

@@ -222,6 +222,11 @@ class Config:
     # D2b: karena itu defaultnya PER BAHASA. "en" tetap 24 (risiko tanda baca/merge
     # brief 23/51); bahasa lain, termasuk "auto", dapat 0. --vad bawaan whisper.cpp
     # v1.9.6 TIDAK dipakai (waktu token salah -> merge word-level salah).
+    #
+    # Cara kerja sebenarnya (Tester D2b, dicek di source v1.9.6): prompt "en" 40 token
+    # dipotong ke 23 terakhir, jadi pada 24 tak tersisa jatah konteks transkrip; pada
+    # 0 initial prompt (termasuk asr_initial_prompt dari user) diabaikan. Beda 24 vs 0
+    # untuk "en" = "ekor prompt tanda baca" vs "tanpa prompt". Nilai >= 41 belum diukur.
     whispercpp_max_context_by_language: dict = field(
         default_factory=lambda: {"en": 24})
 

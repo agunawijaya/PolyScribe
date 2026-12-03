@@ -294,6 +294,12 @@ klip Arab — dan GAGAL di mesin yang belum punya fixture, mis. laptop NVIDIA 20
 7. **Micro-triple 25:28-25:30** (Std-11) belum diukur ulang sesudah `-mc 24` + prompt;
    status lama "seri dengan OPPO" berasal dari ASR lama.
 
+**whisper.cpp `-mc` vs initial prompt (Tester D2b, 2026-12-03) — diketahui:**
+- `-mc 24` (en) praktis hanya memuat ekor prompt tanda baca (23 token); konteks
+  transkrip bergulir = 0. `-mc 0` (bahasa lain & auto) membuat `asr_initial_prompt`
+  dari user DIABAIKAN diam-diam walau `--prompt` tetap dikirim. Nilai >= 41 (prompt
+  utuh) belum diukur.
+
 **whisper.cpp `auto` pada audio Arab (D2, 2026-12-02) — BELUM diperbaiki:**
 - Jalur AMD: `-l auto` mengeluarkan teks ~100% aksara LATIN untuk audio Arab (dua
   klip 10 mnt, `-mc 24` maupun 0), kata unik cuma 13-30%. Jangan pakai `auto` di
