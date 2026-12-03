@@ -170,13 +170,10 @@ class WhisperCppVulkanBackend(AsrBackend):
             # diri & TAK pernah pulih (whisper.cpp tak punya prompt_reset_on_temperature
             # seperti faster-whisper). P0 sempat pakai -mc 0 (mati total) — itu membunuh
             # loop TAPI juga tanda baca/akurasi kata → merge runtuh jadi satu blok.
-            # Solusi: konteks PENDEK (default 8): cukup untuk tanda baca & granularitas,
-            # terlalu pendek jadi bahan bakar loop. loopguard tetap jadi jaring pengaman.
-            # PENTING: fallback WAJIB 8, bukan 32 — 32 meloop parah (38 penanda di
-            # Std-12). Bila atribut config hilang, jangan diam-diam kembali ke nilai loop.
-            "-mc", str(getattr(self.config, "whispercpp_max_context", 0)),
-            # (D2 2026-12-02: fallback & default config kini 0 — -mc 8/24 loop berat
-            # di audio Arab. Catatan fallback "WAJIB 8" di atas riwayat brief 18/22.)
+            # Nilainya beda per bahasa (D2b 2026-12-02): "en" butuh konteks pendek
+            # demi tanda baca, sedangkan audio Arab loop berat kalau diberi konteks.
+            # Angka & riwayatnya ada di config.py. loopguard tetap jadi jaring pengaman.
+            "-mc", str(self._max_context(lang)),
             # Kunci pengaman decoder-fail SECARA EKSPLISIT (jangan andalkan default:
             # bila binary diganti, default bisa beda dan bug ini kembali diam-diam).
             # Fallback temperature DIBIARKAN menyala (jangan pakai --no-fallback).
@@ -210,6 +207,11 @@ class WhisperCppVulkanBackend(AsrBackend):
             if getattr(self.config, "asr_carry_initial_prompt", True):
                 cmd += ["--carry-initial-prompt"]
         return cmd
+
+    def _max_context(self, lang: str) -> int:
+        # Config tanpa knob ini -> 0, nilai yang tak memicu loop.
+        pilih = getattr(self.config, "whispercpp_max_context_for", None)
+        return pilih(lang) if callable(pilih) else 0
 
     def _run(self, cmd, progress, cancel_event, total, wav_16k_mono_path, lang):
         proc = subprocess.Popen(

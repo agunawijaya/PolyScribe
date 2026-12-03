@@ -214,14 +214,16 @@ class Config:
     # Peringan: loopguard kini memangkas loop LINTAS-segmen & selalu menandai, jadi
     # kegagalan terlihat, tak senyap. Untuk kembali ke perilaku lama: setel 8 di sini.
     #
-    # D2 (2026-12-02): DEFAULT KINI 0. Sapuan M1-D repo mobile menemukan -mc 24 loop
-    # berat pada audio ARAB (UC1, 10 mnt pertama, turbo q8_0, -l ar): 3,3 kata/mnt,
-    # kata unik 2%, 575 dtk bersuara tanpa teks. Dengan -mc 0: 39,9 kata/mnt, 42%,
-    # 0 dtk. Deterministik, di HP dan PC. Angka brief 51 di atas diukur di audio
-    # INGGRIS saja; jangan dibaca sebagai bukti untuk Arab. Ukuran ulang D2 di
-    # mesin ini: lihat prompts/results/FEAT_2026-12-02_D2_result.md. --vad bawaan
-    # whisper.cpp v1.9.6 TIDAK dipakai (waktu token salah -> merge word-level salah).
-    whispercpp_max_context: int = 0
+    # D2 (2026-12-02): sapuan M1-D repo mobile menemukan -mc 24 loop berat pada audio
+    # ARAB (UC1, 10 mnt pertama, turbo q8_0, -l ar): 3,3 kata/mnt, kata unik 2%,
+    # 575 dtk bersuara tanpa teks. Dengan -mc 0: 39,9 kata/mnt, 42%, 0 dtk. Angka
+    # brief 51 di atas diukur di audio INGGRIS saja; bukan bukti untuk Arab.
+    #
+    # D2b: karena itu defaultnya PER BAHASA. "en" tetap 24 (risiko tanda baca/merge
+    # brief 23/51); bahasa lain, termasuk "auto", dapat 0. --vad bawaan whisper.cpp
+    # v1.9.6 TIDAK dipakai (waktu token salah -> merge word-level salah).
+    whispercpp_max_context_by_language: dict = field(
+        default_factory=lambda: {"en": 24})
 
     # Substring nama file model embedding pilihan (kosong = auto, WeSpeaker/ResNet
     # diutamakan). Diisi mis. "wespeaker" untuk mengunci model tertentu.
@@ -315,6 +317,10 @@ class Config:
         if explicit:
             return explicit
         return ASR_PUNCTUATION_PROMPTS.get(str(self.primary_language).lower(), "")
+
+    def whispercpp_max_context_for(self, language: str) -> int:
+        """Nilai -mc whisper-cli untuk bahasa ini; yang tak terdaftar = 0."""
+        return self.whispercpp_max_context_by_language.get(str(language).lower(), 0)
 
     def tuning_for_diarizer(self, diarizer_name: str):
         """(min_turn, min_speaker_frac, island_max_s) untuk diarizer yang BENAR-BENAR

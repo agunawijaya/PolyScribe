@@ -225,10 +225,10 @@ klip Arab — dan GAGAL di mesin yang belum punya fixture, mis. laptop NVIDIA 20
 ## Config default v1 (verbatim — nilai efektif di config.py)
 
     diarizer_choice        = "pyannote"   # Akurat (default) | "sherpa" = Cepat
-    whispercpp_max_context = 0            # D2 2026-12-02: turun dari 24 -> 0. -mc 24 loop
-                                          # berat di audio ARAB (lihat Isu terbuka 1).
-                                          # Riwayat: 8 (brief 23) -> 24 (brief 51, hanya
-                                          # diukur di audio Inggris) -> 0 (D2).
+    whispercpp_max_context_by_language = {"en": 24}   # D2b 2026-12-02: PER BAHASA;
+                                          # selain "en" (ar, id, auto, ...) = 0.
+                                          # Riwayat: 8 (brief 23) -> 24 (brief 51) ->
+                                          # 0 semua bahasa (D2) -> per bahasa (D2b).
     asr_condition_on_previous_text = True # faster-whisper; knob baru D2, default sesuai
                                           # keputusan di FEAT_2026-12-02_D2_result.md
     primary_language       = "en"         # "auto" untuk file multibahasa
@@ -255,14 +255,12 @@ klip Arab — dan GAGAL di mesin yang belum punya fixture, mis. laptop NVIDIA 20
 ## Isu terbuka (jujur) — diperbarui 2026-08-11
 
 **Risiko yang BELUM terukur (paling penting — jangan diklaim aman):**
-1. **RIWAYAT `-mc` (D2, 2026-12-02): default sekarang 0.** Sapuan M1-D repo mobile
-   menemukan `-mc 24` (default sejak brief 51) loop berat pada audio Arab UC1 — di HP
-   dan PC; `-mc 0`: 3,3 -> 39,9 kata/mnt, kata unik 2% -> 42%. Brief 51 memilih 24 dari
-   audio INGGRIS saja; bukti itu tak berlaku untuk Arab. Angka ukur ulang di mesin ini:
-   `prompts\results\FEAT_2026-12-02_D2_result.md`. Risiko lama di bawah (tanda baca &
-   rekaman >45 mnt) berlaku untuk -mc 24 dan BELUM diukur ulang untuk -mc 0 di audio
-   Inggris panjang — tanda baca bisa turun lagi (brief 23: `-mc 0` P0 meruntuhkan merge
-   di Inggris). Jalankan `tester51_mc_loopgate.py` bila ada rekaman Inggris panjang.
+1. **`-mc` whisper.cpp sekarang PER BAHASA (D2b, 2026-12-02): `en` = 24, lainnya = 0.**
+   Sapuan M1-D repo mobile menemukan `-mc 24` loop berat pada audio Arab UC1 — di HP
+   dan PC; `-mc 0`: 3,3 -> 39,9 kata/mnt, kata unik 2% -> 42%. `en` tetap 24 karena
+   `-mc 0` pernah meruntuhkan tanda baca & merge Inggris (brief 23/51). Angka ukur di
+   mesin ini: `prompts\results\FEAT_2026-12-02_D2_result.md`. Indonesia ikut 0 tanpa
+   pernah diukur. Risiko lama di bawah berlaku untuk `en` (-mc 24).
    Teks lama: **`-mc 24` belum diuji di rekaman >45 menit.** Nilai lama (8) dipilih dari sweep
    di Std-12 PENUH (102 mnt) yang loop-nya di 47:37 & 1:12:21. Bukti terpanjang yang
    ada sekarang cuma 43 menit; file Std-12 sudah tak ada di mesin ini. Kalau muncul
@@ -295,6 +293,12 @@ klip Arab — dan GAGAL di mesin yang belum punya fixture, mis. laptop NVIDIA 20
    memecah per-speaker; yang dipakai sekarang hanya pemecahan KETERBACAAN.
 7. **Micro-triple 25:28-25:30** (Std-11) belum diukur ulang sesudah `-mc 24` + prompt;
    status lama "seri dengan OPPO" berasal dari ASR lama.
+
+**whisper.cpp `auto` pada audio Arab (D2, 2026-12-02) — BELUM diperbaiki:**
+- Jalur AMD: `-l auto` mengeluarkan teks ~100% aksara LATIN untuk audio Arab (dua
+  klip 10 mnt, `-mc 24` maupun 0), kata unik cuma 13-30%. Jangan pakai `auto` di
+  jalur ini untuk audio Arab; kunci bahasanya (`--language ar`). Perbaikan (deteksi
+  bahasa per chunk, seperti mobile D21) = brief terpisah.
 
 **Cloud backends (opsional, ditambahkan 2026-09-21):**
 8. **Google Web Speech = endpoint tak resmi.** `speech_recognition.recognize_google()`
